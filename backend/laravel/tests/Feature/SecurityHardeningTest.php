@@ -12,12 +12,14 @@ class SecurityHardeningTest extends TestCase
 
     public function test_security_headers_are_present_on_api_responses(): void
     {
-        $this->getJson('/api/health')
+        $response = $this->getJson('/api/health')
             ->assertOk()
             ->assertHeader('X-Content-Type-Options', 'nosniff')
             ->assertHeader('X-Frame-Options', 'SAMEORIGIN')
             ->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
             ->assertHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+
+        $this->assertStringContainsString('frame-src \'self\' blob:', (string) $response->headers->get('Content-Security-Policy'));
     }
 
     public function test_auth_routes_are_rate_limited(): void

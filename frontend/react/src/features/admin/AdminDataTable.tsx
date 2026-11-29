@@ -2,16 +2,19 @@ import React from 'react';
 import api from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
+import { showSuccess } from '../../lib/alerts';
 
 type Column = { label: string; className?: string; render: (row: Record<string, any>, refresh: () => void) => React.ReactNode };
 type FilterTab = { label: string; value: string };
 type SortOption = { label: string; value: string };
-type AdminDataTableProps = { title: string; eyebrow: string; endpoint: string; collection: string; columns: Column[]; onError: (message: string) => void; controls?: React.ReactNode; filterParam?: string; filterLabel?: string; filterTabs?: FilterTab[]; verifiedParam?: string; sortOptions?: SortOption[]; countTabs?: boolean; searchPlaceholder?: string; initialSearch?: string; onInitialSearchApplied?: () => void; responsiveCards?: boolean; showRecordRange?: boolean; description?: string; presentation?: 'users' | 'orders' | 'deliveries' };
+type CreateAction = { label: string; endpoint: string; fieldLabel: string; successMessage: string };
+type AdminDataTableProps = { title: string; eyebrow: string; endpoint: string; collection: string; columns: Column[]; onError: (message: string) => void; controls?: React.ReactNode; createAction?: CreateAction; filterParam?: string; filterLabel?: string; filterTabs?: FilterTab[]; verifiedParam?: string; sortOptions?: SortOption[]; countTabs?: boolean; searchPlaceholder?: string; initialSearch?: string; onInitialSearchApplied?: () => void; responsiveCards?: boolean; showRecordRange?: boolean; description?: string; presentation?: 'users' | 'orders' | 'deliveries' };
 
 const pageSize = 15;
 
-export function AdminDataTable({ title, eyebrow, endpoint, collection, columns, onError, controls, filterParam, filterLabel = 'role', filterTabs, verifiedParam, sortOptions, countTabs = false, searchPlaceholder, initialSearch, onInitialSearchApplied, responsiveCards = false, showRecordRange = false, description, presentation }: AdminDataTableProps) {
+export function AdminDataTable({ title, eyebrow, endpoint, collection, columns, onError, controls, createAction, filterParam, filterLabel = 'role', filterTabs, verifiedParam, sortOptions, countTabs = false, searchPlaceholder, initialSearch, onInitialSearchApplied, responsiveCards = false, showRecordRange = false, description, presentation }: AdminDataTableProps) {
     const [rows, setRows] = React.useState<Record<string, any>[]>([]);
     const [total, setTotal] = React.useState(0);
     const [statusCounts, setStatusCounts] = React.useState<Record<string, number>>({});
@@ -23,7 +26,34 @@ export function AdminDataTable({ title, eyebrow, endpoint, collection, columns, 
     const [sort, setSort] = React.useState(sortOptions?.[0]?.value ?? '');
     const [verifiedOnly, setVerifiedOnly] = React.useState(false);
     const [revision, setRevision] = React.useState(0);
+    const [createOpen, setCreateOpen] = React.useState(false);
+    const [createValue, setCreateValue] = React.useState('');
+    const [createSaving, setCreateSaving] = React.useState(false);
     const debouncedSearch = useDebouncedValue(search);
+
+    async function submitCreate(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!createAction) return;
+        const name = createValue.trim();
+        if (!name) {
+            onError(`${createAction.fieldLabel} is required.`);
+            return;
+        }
+
+        setCreateSaving(true);
+        try {
+            await api.post(`/api/${createAction.endpoint}`, { name });
+            showSuccess(createAction.successMessage);
+            setCreateOpen(false);
+            setCreateValue('');
+            setPage(1);
+            setRevision((value) => value + 1);
+        } catch (requestError: any) {
+            onError(requestError.userMessage ?? requestError.response?.data?.message ?? `${createAction.fieldLabel} could not be added.`);
+        } finally {
+            setCreateSaving(false);
+        }
+    }
 
     React.useEffect(() => {
         if (!initialSearch) return;
@@ -51,8 +81,11 @@ export function AdminDataTable({ title, eyebrow, endpoint, collection, columns, 
     const firstRecord = total === 0 ? 0 : (page - 1) * pageSize + 1;
     const lastRecord = Math.min(page * pageSize, total);
     const panelClass = presentation === 'users' ? ' admin-users-panel' : presentation === 'orders' ? ' admin-orders-panel' : presentation === 'deliveries' ? ' admin-orders-panel admin-deliveries-panel' : '';
+    const showFiltersInline = presentation === 'orders' || presentation === 'deliveries';
+    const showFilterTabsDirectly = presentation === 'users';
 
-    return <section className={`admin-section admin-data-table${panelClass}`}>
+    return <>
+    <section className={`admin-section admin-data-table${panelClass}`}>
         <div className="admin-section-heading">
             <div className="admin-data-table-title">
                 <p className="eyebrow">{eyebrow}</p>
@@ -62,11 +95,19 @@ export function AdminDataTable({ title, eyebrow, endpoint, collection, columns, 
             <div className={`admin-filter${verifiedParam ? ' admin-filter-with-switch' : ''}`}>
                 <span className="admin-record-count">{total} records</span>
                 {controls}
-                {sortOptions && <label className="admin-sort-control">Sort by<select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}>{sortOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
-                {verifiedParam && <label className="admin-verified-switch"><span>Verified accounts only</span><input type="checkbox" role="switch" checked={verifiedOnly} onChange={(event) => { setVerifiedOnly(event.target.checked); setPage(1); }} /><span className="admin-verified-switch-track" aria-hidden="true" /></label>}
+                {createAction && <button className="seller-inline-action admin-create-icon-button" type="button" aria-label={createAction.label} title={createAction.label} onClick={() => setCreateOpen(true)}><span aria-hidden="true">+</span></button>}
             </div>
         </div>
-        {filterParam && filterTabs && <div className="admin-data-tabs" role="group" aria-label={`Filter ${title} by ${filterLabel}`}>{filterTabs.map((tab) => <button key={tab.value || 'all'} type="button" aria-pressed={filter === tab.value} className={filter === tab.value ? 'active' : ''} onClick={() => { setFilter(tab.value); setPage(1); }}>{tab.label}{countTabs && <span className="admin-tab-count">{statusCounts[tab.value || 'all'] ?? (tab.value === '' ? total : 0)}</span>}</button>)}</div>}
+        {(filterParam && filterTabs || verifiedParam || sortOptions) && <ExpandableFilters
+            className="admin-data-filter-controls"
+            activeFilterCount={Number(Boolean(filter)) + Number(verifiedOnly)}
+            initialExpanded={showFiltersInline || showFilterTabsDirectly ? true : undefined}
+            hideToggle={showFiltersInline || showFilterTabsDirectly}
+        >
+            {filterParam && filterTabs && <div className="admin-data-tabs" role="group" aria-label={`Filter ${title} by ${filterLabel}`}>{filterTabs.map((tab) => <button key={tab.value || 'all'} type="button" aria-pressed={filter === tab.value} className={filter === tab.value ? 'active' : ''} onClick={() => { setFilter(tab.value); setPage(1); }}>{tab.label}{countTabs && <span className="admin-tab-count">{statusCounts[tab.value || 'all'] ?? (tab.value === '' ? total : 0)}</span>}</button>)}</div>}
+            {sortOptions && !showFiltersInline && <label className="admin-sort-control">Sort by<select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}>{sortOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
+            {verifiedParam && <label className="admin-verified-switch"><span>Verified accounts only</span><input type="checkbox" role="switch" checked={verifiedOnly} onChange={(event) => { setVerifiedOnly(event.target.checked); setPage(1); }} /><span className="admin-verified-switch-track" aria-hidden="true" /></label>}
+        </ExpandableFilters>}
         <div className="list-tools">
             <label className={`control-search${presentation === 'orders' || presentation === 'deliveries' ? ' admin-orders-search' : ''}`}>
                 <span className="sr-only">Search {title}</span>
@@ -88,5 +129,18 @@ export function AdminDataTable({ title, eyebrow, endpoint, collection, columns, 
                     {showRecordRange && <p className="admin-record-range" aria-live="polite">Showing {firstRecord}–{lastRecord} of {total} records</p>}
                     <Pagination page={page} lastPage={Math.ceil(total / pageSize)} onChange={setPage} />
                 </>}
-    </section>;
+    </section>
+    {createOpen && createAction && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !createSaving) setCreateOpen(false); }}>
+        <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="admin-create-category-heading">
+            <h2 id="admin-create-category-heading">{createAction.label}</h2>
+            <form onSubmit={(event) => void submitCreate(event)}>
+                <label>{createAction.fieldLabel}<input autoFocus type="text" maxLength={120} required value={createValue} onChange={(event) => setCreateValue(event.target.value)} placeholder={`Enter ${createAction.fieldLabel.toLowerCase()}`} /></label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', justifyContent: 'flex-end' }}>
+                    <button className="fg-button fg-button--secondary" type="button" disabled={createSaving} onClick={() => { setCreateOpen(false); setCreateValue(''); }}>Cancel</button>
+                    <button className="seller-inline-action" type="submit" disabled={createSaving || !createValue.trim()}>{createSaving ? 'Adding...' : createAction.label}</button>
+                </div>
+            </form>
+        </section>
+    </div>}
+    </>;
 }

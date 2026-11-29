@@ -3,8 +3,10 @@ import { ViewDetailsAction } from '../../shared/components/Button';
 import api from '../../lib/api';
 import { confirmAction } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
 
 type SummaryMetric = { count: number; amount_cents: number };
 type Summary = {
@@ -286,11 +288,11 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
             </div>
             <section className="payments-list-section" aria-labelledby="payments-remittances-title">
                 <div className="payments-section-heading"><div><h3 id="payments-remittances-title">Rider cash remittances</h3><p>Search and review submitted cash or transfer batches.</p></div></div>
-                <div className="payments-table-controls">
+                <ExpandableFilters className="payments-table-controls" activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(remittanceStatus)) + Number(Boolean(remittanceMethod))} onReset={() => { setSearchInput(''); setSearch(''); setRemittanceStatus(''); setRemittanceMethod(''); setRemittancePage(1); }}>
                     <label>Status<select value={remittanceStatus} onChange={(event) => { setRemittanceStatus(event.target.value); setRemittancePage(1); }}><option value="">All statuses</option><option value="SUBMITTED">Submitted</option><option value="DISPUTED">Needs review</option><option value="RECONCILED">Reconciled</option></select></label>
                     <label>Method<select value={remittanceMethod} onChange={(event) => { setRemittanceMethod(event.target.value); setRemittancePage(1); }}><option value="">All methods</option><option value="CASH_HANDOVER">Cash handover</option><option value="BANK_TRANSFER">Bank transfer</option><option value="BANK_QR">Online banking QR</option></select></label>
                     <label>Sort<select value={remittanceSort} onChange={(event) => { setRemittanceSort(event.target.value); setRemittancePage(1); }}><option value="newest">Newest submitted</option><option value="oldest">Oldest submitted</option><option value="amount_desc">Amount: high to low</option><option value="amount_asc">Amount: low to high</option><option value="reference_asc">Reference: A–Z</option><option value="reference_desc">Reference: Z–A</option></select></label>
-                </div>
+                </ExpandableFilters>
                 {!remittanceRows.length ? <div className="payments-empty-state"><strong>No remittances match this view.</strong><span>Remittances appear here after riders submit collected COD cash for review.</span></div> : <div className="data-table-wrap payments-table-wrap"><table className="data-table payments-table payments-remittance-table">
                     <thead><tr><th>Reference</th><th>Order</th><th>Rider</th><th>Amount collected</th><th>Method</th><th>Submitted</th><th>Status</th><th>Details</th></tr></thead>
                     <tbody>{remittanceRows.map((item) => {
@@ -304,12 +306,12 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
                                 <td className="payments-remittance-amount" data-label="Amount collected">{amount(item.collections?.reduce((total, collection) => total + collection.collected_amount_cents, 0) ?? item.expected_amount_cents)}</td>
                                 <td className="payments-remittance-method" data-label="Method">{['BANK_QR', 'PAYMONGO_QR'].includes(item.method_type) ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}</td>
                                 <td className="payments-remittance-submitted" data-label="Submitted">{new Date(item.submitted_at).toLocaleString()}</td>
-                                <td className="payments-card-actions payments-remittance-actions" data-label="Details"><ViewDetailsAction className="payments-text-button" contextLabel={`remittance ${item.reference}`} expanded={expandedRemittance === item.id} controls={`remittance-details-${item.id}`} onClick={() => setExpandedRemittance((current) => current === item.id ? null : item.id)} /></td>
+                                <td className="payments-card-actions payments-remittance-actions" data-label="Details"><ViewDetailsAction contextLabel={`remittance ${item.reference}`} expanded={expandedRemittance === item.id} controls={`remittance-details-${item.id}`} onClick={() => setExpandedRemittance((current) => current === item.id ? null : item.id)} /></td>
                             </tr>
                             {expandedRemittance === item.id && <tr id={`remittance-details-${item.id}`} className="payments-detail-row"><td colSpan={8}>
                                 <div className="payments-detail-grid">
-                                    <section><h4>Submitted remittance</h4><p>Expected: {amount(item.expected_amount_cents)} · Actually received: {item.received_amount_cents === null ? 'Not confirmed' : amount(item.received_amount_cents)}</p><p>Method: {['BANK_QR', 'PAYMONGO_QR'].includes(item.method_type) ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}{item.receiving_method?.label ? ` · ${item.receiving_method.label}` : ''}</p>{item.receiver_name && <p>Reported receiver: {item.receiver_name}</p>}{item.transaction_reference && <p>Transaction reference: {item.transaction_reference}</p>}{item.evidence_url ? <a href={item.evidence_url} target="_blank" rel="noreferrer">View private remittance proof</a> : <p>No remittance proof attached.</p>}<p className="payments-evidence-note">Uploaded proof does not verify that Farmgate received funds.</p></section>
-                                    <section><h4>Order and delivery context</h4>{item.collections?.map((collection, index) => <article className="payments-context-item" key={`${collection.order?.order_reference ?? 'order'}-${index}`}><strong>{collection.order?.order_reference ?? 'Order reference unavailable'}</strong><span>Delivery: {collection.delivery?.delivery_reference ?? 'Unavailable'} · buyer due {amount(collection.order?.total_amount ? Math.round(Number(collection.order.total_amount) * 100) : collection.expected_amount_cents)}</span><span>Rider collected {amount(collection.collected_amount_cents)} · {collection.status.replaceAll('_', ' ')}</span>{collection.proof_url ? <a href={collection.proof_url} target="_blank" rel="noreferrer">View private collection proof</a> : <span>No collection proof attached</span>}</article>)}</section>
+                                    <section><h4>Submitted remittance</h4><p>Expected: {amount(item.expected_amount_cents)} · Actually received: {item.received_amount_cents === null ? 'Not confirmed' : amount(item.received_amount_cents)}</p><p>Method: {['BANK_QR', 'PAYMONGO_QR'].includes(item.method_type) ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}{item.receiving_method?.label ? ` · ${item.receiving_method.label}` : ''}</p>{item.receiver_name && <p>Reported receiver: {item.receiver_name}</p>}{item.transaction_reference && <p>Transaction reference: {item.transaction_reference}</p>}{item.evidence_url ? <PrivateFileViewer url={item.evidence_url} fileName={`farmgate-cod-remittance-proof-${item.reference}`} title="COD remittance proof" /> : <p>No remittance proof attached.</p>}<p className="payments-evidence-note">Uploaded proof does not verify that Farmgate received funds.</p></section>
+                                    <section><h4>Order and delivery context</h4>{item.collections?.map((collection, index) => <article className="payments-context-item" key={`${collection.order?.order_reference ?? 'order'}-${index}`}><strong>{collection.order?.order_reference ?? 'Order reference unavailable'}</strong><span>Delivery: {collection.delivery?.delivery_reference ?? 'Unavailable'} · buyer due {amount(collection.order?.total_amount ? Math.round(Number(collection.order.total_amount) * 100) : collection.expected_amount_cents)}</span><span>Rider collected {amount(collection.collected_amount_cents)} · {collection.status.replaceAll('_', ' ')}</span>{collection.proof_url ? <PrivateFileViewer url={collection.proof_url} fileName={`farmgate-cod-collection-proof-${collection.order?.order_reference ?? item.reference}-${index + 1}`} title="COD collection proof" /> : <span>No collection proof attached</span>}</article>)}</section>
                                     <section><h4>Review history</h4>{item.histories?.length ? item.histories.map((history, index) => <p className="payments-history-entry" key={`${history.action}-${index}`}><strong>{history.action.replaceAll('_', ' ')}</strong> · {history.received_amount_cents === null ? 'No receipt amount recorded' : `${amount(history.received_amount_cents)} received`} · {history.actor?.name ?? 'Admin'} · {new Date(history.created_at).toLocaleString()}<br />{history.reason ?? 'No note'}</p>) : <p>No review actions recorded.</p>}</section>
                                 </div>
                                 {(item.status === 'SUBMITTED' || item.status === 'DISPUTED') && <div className="payments-review-panel">
@@ -340,6 +342,8 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
                 onStatus={(value) => { setPayoutQueueStatus(value); setQueuePage(1); }}
                 sort={payoutSort}
                 onSort={(value) => { setPayoutSort(value); setQueuePage(1); setRecordedPage(1); }}
+                search={search}
+                onResetFilters={() => { setSearchInput(''); setSearch(''); setPayoutQueueStatus(''); setQueuePage(1); }}
                 payoutsEnabled={payoutsEnabled}
                 payoutForms={payoutForms}
                 busy={busy}
@@ -350,17 +354,17 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
             />
             <section className="payments-list-section" aria-labelledby="payments-recorded-title">
                 <div className="payments-section-heading"><div><h3 id="payments-recorded-title">Recorded payouts</h3><p>Completed, returned, or disputed payout records and receipts.</p></div></div>
-                <div className="payments-table-controls">
+                <ExpandableFilters className="payments-table-controls" activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(recordedStatus))} onReset={() => { setSearchInput(''); setSearch(''); setRecordedStatus(''); setRecordedPage(1); }}>
                     <label>Status<select value={recordedStatus} onChange={(event) => { setRecordedStatus(event.target.value); setRecordedPage(1); }}><option value="">All recorded statuses</option><option value="PAID">Paid</option><option value="RETURNED">Returned</option><option value="DISPUTED">Disputed</option></select></label>
                     <label>Sort<select value={payoutSort} onChange={(event) => { setPayoutSort(event.target.value); setRecordedPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="amount_desc">Amount: high to low</option><option value="amount_asc">Amount: low to high</option></select></label>
-                </div>
+                </ExpandableFilters>
                 {!recordedRows.length ? <div className="payments-empty-state"><strong>No recorded payouts match this view.</strong><span>When an admin records an externally completed transfer with evidence, it appears here.</span></div> : <div className="data-table-wrap payments-table-wrap"><table className="data-table payments-table payments-recorded-table">
                     <thead><tr><th>Order reference</th><th>Seller</th><th>Amount</th><th>Transfer reference</th><th>Date</th><th>Status</th><th>Receipt</th></tr></thead>
                     <tbody>{recordedRows.map((payout) => <tr className="payments-mobile-card payments-recorded-card" key={payout.id}>
                         <td className="payments-card-identity payments-recorded-reference" data-label="Order reference"><div><PaymentsRecordIcon /><strong>{payout.order?.order_reference ?? 'Order reference unavailable'}</strong></div></td><td className="payments-recorded-seller" data-label="Seller">{payout.seller?.name ?? 'Seller'}</td>
                         <td className="payments-recorded-amount" data-label="Amount">{amount(payout.amount_cents)}</td><td className="payments-recorded-transfer" data-label="Transfer reference">{payout.external_reference ?? '—'}</td><td className="payments-recorded-date" data-label="Date">{payout.paid_at ? new Date(payout.paid_at).toLocaleString() : 'Not paid'}</td>
                         <td className="payments-card-status payments-recorded-status" data-label="Status"><span className={`status-pill status-${payout.status.toLowerCase()}`}>{payout.status === 'PAID' ? 'External transfer recorded' : payout.status === 'PROCESSING' ? 'External process reported' : payout.status}</span>{payout.status === 'PROCESSING' && <small>Farmgate has not initiated the transfer.</small>}</td>
-                        <td className="payments-card-actions payments-recorded-actions" data-label="Receipt and actions">{payout.receipt_url ? <a href={payout.receipt_url} target="_blank" rel="noreferrer">View private receipt</a> : 'No receipt attached'}{payout.status === 'PAID' && <><label>Correction / reversal reason<input maxLength={500} value={payoutForms[payout.id]?.reason ?? ''} onChange={(event) => updatePayoutForm(payout, { reason: event.target.value })} /></label><button className="seller-inline-action" type="button" disabled={busy} onClick={() => changePayoutStatus(payout, 'RETURNED')}>Record returned transfer</button><button className="payments-text-button" type="button" disabled={busy} onClick={() => changePayoutStatus(payout, 'DISPUTED')}>Flag dispute</button></>}</td>
+                        <td className="payments-card-actions payments-recorded-actions" data-label="Receipt and actions">{payout.receipt_url ? <PrivateFileViewer url={payout.receipt_url} fileName={`farmgate-seller-payout-receipt-${payout.id}`} title="Seller payout receipt" /> : 'No receipt attached'}{payout.status === 'PAID' && <><label>Correction / reversal reason<input maxLength={500} value={payoutForms[payout.id]?.reason ?? ''} onChange={(event) => updatePayoutForm(payout, { reason: event.target.value })} /></label><button className="seller-inline-action" type="button" disabled={busy} onClick={() => changePayoutStatus(payout, 'RETURNED')}>Record returned transfer</button><button className="payments-text-button" type="button" disabled={busy} onClick={() => changePayoutStatus(payout, 'DISPUTED')}>Flag dispute</button></>}</td>
                     </tr>)}</tbody>
                 </table></div>}
                 {recordedPayouts && recordedPayouts.last_page > 1 && <Pagination page={recordedPage} lastPage={recordedPayouts.last_page} onChange={setRecordedPage} label="Recorded payout pages" />}
@@ -370,11 +374,12 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
 }
 
 function PayoutTable({
-    title, description, rows, total, page, lastPage, onPage, status, onStatus, sort, onSort, payoutsEnabled, payoutForms, busy,
+    title, description, rows, total, page, lastPage, onPage, status, onStatus, sort, onSort, search, onResetFilters, payoutsEnabled, payoutForms, busy,
     updatePayoutForm, confirmPayout, changePayoutStatus, onOpenSettings,
 }: {
     title: string; description: string; rows: Payout[]; total: number; page: number; lastPage: number; onPage: (page: number) => void;
     status: string; onStatus: (status: string) => void; sort: string; onSort: (sort: string) => void;
+    search: string; onResetFilters: () => void;
     payoutsEnabled: boolean; payoutForms: Record<number, PayoutForm>; busy: boolean;
     updatePayoutForm: (payout: Payout, changes: Partial<PayoutForm>) => void;
     confirmPayout: (payout: Payout) => void;
@@ -383,10 +388,10 @@ function PayoutTable({
 }) {
     return <section className="payments-list-section" aria-labelledby="payments-payout-queue-title">
         <div className="payments-section-heading"><div><h3 id="payments-payout-queue-title">{title}</h3><p>{description}</p></div><span className="admin-filter">{total} records</span></div>
-        <div className="payments-table-controls">
+        <ExpandableFilters className="payments-table-controls" activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(status))} onReset={onResetFilters}>
             <label>Status<select value={status} onChange={(event) => onStatus(event.target.value)}><option value="">All queue statuses</option><option value="PENDING_SETUP">Needs destination setup</option><option value="PENDING">Pending</option><option value="PROCESSING">Processing</option><option value="FAILED">Failed</option></select></label>
             <label>Sort<select value={sort} onChange={(event) => onSort(event.target.value)}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="amount_desc">Amount: high to low</option><option value="amount_asc">Amount: low to high</option></select></label>
-        </div>
+        </ExpandableFilters>
         {!rows.length ? <div className="payments-empty-state"><strong>No payouts in the queue.</strong><span>Payout records appear after a COD remittance is fully reconciled. A verified seller destination is required before external payment can be recorded.</span></div> : <div className="data-table-wrap payments-table-wrap"><table className="data-table payments-table payments-queue-table">
             <thead><tr><th>Order reference</th><th>Seller</th><th>Amount due</th><th>Destination</th><th>Status</th><th>Available action</th></tr></thead>
             <tbody>{rows.map((payout) => {

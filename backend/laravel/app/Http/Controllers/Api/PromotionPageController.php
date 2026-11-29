@@ -24,7 +24,7 @@ class PromotionPageController extends Controller
         $now = now();
         $expirationDays = max(0, $settings->getInt('listing_expiration_days'));
         $promotions = SellerPromotion::query()
-            ->with(['seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status'])
+            ->with(['seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
             ->where('status', 'ACTIVE')
             ->where('ends_at', '>=', $now)
             ->when(($filters['category'] ?? null) === 'discounts', fn ($query) => $query->where('discount_type', 'PERCENTAGE'))
@@ -61,6 +61,7 @@ class PromotionPageController extends Controller
 
         $promotions->getCollection()->transform(function (SellerPromotion $promotion) use ($now, $pricing, $expirationDays): array {
             $listingsQuery = LivestockListing::query()
+                ->withMarketplaceMetrics()
                 ->where('seller_id', $promotion->seller_id)
                 ->where('status', ListingStatus::ACTIVE)
                 ->when($expirationDays > 0, fn ($query) => $query->where('created_at', '>=', $now->copy()->subDays($expirationDays)))
@@ -92,6 +93,10 @@ class PromotionPageController extends Controller
                 'listings' => $listings->map(fn (LivestockListing $listing): array => [
                     'id' => $listing->id,
                     'name' => $listing->name,
+                    'completed_orders_count' => (int) $listing->completed_orders_count,
+                    'rating_average' => $listing->rating_average === null ? null : (float) $listing->rating_average,
+                    'review_count' => (int) $listing->review_count,
+                    'public_pickup_location' => $promotion->seller?->sellerProfile?->publicPickupLocation(),
                     'images' => $listing->images->map(fn ($image): array => [
                         'url' => $image->url,
                         'alt_text' => $image->alt_text,
@@ -118,6 +123,7 @@ class PromotionPageController extends Controller
         );
 
         $listingsQuery = LivestockListing::query()
+            ->withMarketplaceMetrics()
             ->where('seller_id', $promotion->seller_id)
             ->where('status', ListingStatus::ACTIVE)
             ->when($expirationDays > 0, fn ($query) => $query->where('created_at', '>=', $now->copy()->subDays($expirationDays)))
@@ -132,7 +138,7 @@ class PromotionPageController extends Controller
             });
         }
 
-        $promotion->load(['seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status']);
+        $promotion->load(['seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province']);
         $listings = $listingsQuery->orderBy('name')->get();
         $pricing->attach($listings);
         $scheduled = $promotion->starts_at->gt($now);
@@ -153,6 +159,10 @@ class PromotionPageController extends Controller
                 'id' => $listing->id,
                 'name' => $listing->name,
                 'description' => $listing->description,
+                'completed_orders_count' => (int) $listing->completed_orders_count,
+                'rating_average' => $listing->rating_average === null ? null : (float) $listing->rating_average,
+                'review_count' => (int) $listing->review_count,
+                'public_pickup_location' => $promotion->seller?->sellerProfile?->publicPickupLocation(),
                 'pricing_type' => $listing->pricing_type->value,
                 'original_price' => $listing->original_price,
                 'current_price' => $listing->current_price,

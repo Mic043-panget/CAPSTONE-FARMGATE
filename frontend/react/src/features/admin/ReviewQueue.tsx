@@ -2,6 +2,7 @@ import React from 'react';
 import api, { initializeCsrf } from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
 import { confirmAction, showSuccess } from '../../lib/alerts';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
 
 type Review = {
     id: number;
@@ -74,15 +75,13 @@ export function ReviewQueue({ onError, initialReviewId, onInitialReviewHandled }
             <strong>{review.review_reference} · {review.listing?.name ?? 'Livestock listing'} · {'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</strong>
             <span>Order {review.order?.order_reference ?? '—'} · Buyer {review.buyer?.name ?? '—'} · Seller {review.seller?.name ?? '—'} · {review.open_reports_count} open report(s)</span>
             <p>{review.comment || 'No written comment.'}</p>
-            {review.media_files?.length ? <div className="case-saved-media">{review.media_files.map((media) => media.mime_type.startsWith('video/')
-                ? <video key={media.id} src={media.url} controls aria-label={media.original_name} />
-                : <a key={media.id} href={media.url} target="_blank" rel="noreferrer"><img src={media.url} alt={media.original_name} /></a>)}</div> : null}
+            <PrivateMediaList files={review.media_files} />
             <div className="admin-review-reports">
                 {review.reports.map((report) => <article key={report.id}>
                     <strong>{report.reporter_role === 'SELLER' ? 'Seller report' : 'Buyer report'}{report.reporter?.name ? ` · ${report.reporter.name}` : ''} · {report.status}</strong>
                     <p><b>Reason:</b> {report.reporter_role === 'SELLER' ? sellerReportReasons[report.reason] ?? report.reason : report.reason}</p>
                     {report.explanation && <p><b>Explanation:</b> {report.explanation}</p>}
-                    {report.media_files?.length ? <div className="case-saved-media">{report.media_files.map((media) => <a key={media.id} href={media.url} target="_blank" rel="noreferrer"><img src={media.url} alt={media.original_name} /></a>)}</div> : null}
+                    <PrivateMediaList files={report.media_files} />
                 </article>)}
             </div>
             <details><summary>Moderation history</summary>{review.moderation_history?.length ? <ol>{review.moderation_history.map((entry) => <li key={entry.id}><strong>{entry.action}</strong> · {entry.actor?.name ?? 'System'} ({entry.actor?.role ?? '-'}) · {new Date(entry.created_at).toLocaleString()}<p>{entry.description ?? 'No additional details recorded.'}</p></li>)}</ol> : <p>No moderation actions are recorded for this review.</p>}</details>

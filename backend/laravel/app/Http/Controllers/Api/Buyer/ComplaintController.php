@@ -149,7 +149,7 @@ class ComplaintController extends Controller
         $case = $media->complaint;
         $this->authorizeCase($request, $case);
 
-        return $workflow->streamPath($media->path, $media->mime_type);
+        return $workflow->streamPath($media->path, $media->mime_type, $request->boolean('original'));
     }
 
     private function openCase(Request $request, Order $order, string $caseType, OrderCaseWorkflowService $workflow): JsonResponse

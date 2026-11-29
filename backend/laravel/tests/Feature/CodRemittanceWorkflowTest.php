@@ -18,6 +18,7 @@ use App\Models\SellerPayoutPolicy;
 use App\Models\SellerPayoutPolicyAcknowledgement;
 use App\Models\User;
 use App\Notifications\CodWorkflowStatusNotification;
+use App\Services\ImageUploadService;
 use App\Services\SystemSettingsService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -112,6 +113,71 @@ class CodRemittanceWorkflowTest extends TestCase
                 'proof' => UploadedFile::fake()->image('handover.png'),
             ])
             ->assertStatus(409);
+    }
+
+    public function test_original_cod_collection_proof_bypasses_preview_without_changing_rider_ownership(): void
+    {
+        $actors = $this->codOrder();
+        $actors['delivery']->forceFill(['status' => DeliveryStatus::DELIVERED])->save();
+        $this->collectCashAsRider($actors)->assertCreated();
+        $collection = CodCollection::query()->firstOrFail();
+        $disk = Storage::disk('delivery_proofs');
+        $previewPath = app(ImageUploadService::class)->previewPath($collection->proof_path);
+        $disk->put($previewPath, 'preview-image');
+        $original = $disk->get($collection->proof_path);
+
+        $unassigned = User::factory()->create(['role' => Role::RIDER]);
+        $this->actingAs($unassigned)->get('/api/cod/collections/'.$collection->id.'/proof?original=1')->assertForbidden();
+        $previewResponse = $this->actingAs($actors['rider'])
+            ->get('/api/cod/collections/'.$collection->id.'/proof')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/webp');
+        $this->assertSame('preview-image', $previewResponse->streamedContent());
+        $downloadResponse = $this->actingAs($actors['rider'])
+            ->get('/api/cod/collections/'.$collection->id.'/proof?original=1')
+            ->assertOk();
+        $this->assertSame($original, $downloadResponse->streamedContent());
+    }
+
+    public function test_original_seller_payout_receipt_download_preserves_authorization_and_payout_state(): void
+    {
+        $actors = $this->codOrder();
+        $this->collectCashAsRider($actors)->assertCreated();
+        $this->actingAs($actors['rider'])->postJson('/api/riders/cod/remittances', [
+            'method_type' => 'CASH_HANDOVER',
+            'receiver_name' => 'Farmgate receiving staff',
+        ])->assertCreated();
+        $admin = User::factory()->create(['role' => Role::ADMIN]);
+        $remittance = CodRemittance::query()->firstOrFail();
+        $this->actingAs($admin)->postJson('/api/admin/cod/remittances/'.$remittance->id.'/reconcile', [
+            'received_amount_cents' => 10000,
+            'verification_confirmed' => true,
+            'reason' => 'Verified cash handover against the recorded collection.',
+        ])->assertOk();
+
+        $payout = SellerPayout::query()->where('seller_id', $actors['seller']->id)->firstOrFail();
+        $path = 'seller-payout-receipts/receipt.jpg';
+        $payout->forceFill(['receipt_path' => $path, 'receipt_mime_type' => 'image/jpeg'])->save();
+        $disk = Storage::disk('delivery_proofs');
+        $disk->put($path, 'original-receipt');
+        $disk->put(app(ImageUploadService::class)->previewPath($path), 'preview-receipt');
+        $receiptUrl = route('seller-payouts.receipt', $payout);
+        $payoutStatus = $payout->fresh()->status;
+        $paymentStatus = $actors['order']->fresh()->payment_status;
+
+        $this->actingAs($actors['buyer'])->get($receiptUrl.'?original=1')->assertForbidden();
+        $previewResponse = $this->actingAs($actors['seller'])
+            ->get($receiptUrl)
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/webp');
+        $this->assertSame('preview-receipt', $previewResponse->streamedContent());
+        $downloadResponse = $this->actingAs($actors['seller'])
+            ->get($receiptUrl.'?original=1')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/jpeg');
+        $this->assertSame('original-receipt', $downloadResponse->streamedContent());
+        $this->assertSame($payoutStatus, $payout->fresh()->status);
+        $this->assertSame($paymentStatus, $actors['order']->fresh()->payment_status);
     }
 
     public function test_reconciled_remittance_creates_pending_payout_and_manual_confirmation_requires_receipt_and_verified_destination(): void

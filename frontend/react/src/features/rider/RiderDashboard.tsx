@@ -5,6 +5,7 @@ import { AIChatPage } from '../shared/AIChatPage';
 import { DeliveryTrackingPanel } from '../shared/DeliveryTrackingPanel';
 import { ReportPanel } from '../shared/ReportPanel';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { NavigationBadge } from '../../shared/components/NavigationBadge';
 import { TabNav } from '../../shared/components/TabNav';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
@@ -1345,16 +1346,19 @@ function RiderDashboardContent({ user, onUserUpdated, onError, onLogout }: {
                         <button type="button" onClick={() => setPage('account')}>Manage availability</button>
                     </div>
                 </div>
-                <div className="rider-analytics-controls" role="search" aria-label="Filter rider analytics">
-                    <label>Search order reference<input type="search" value={dashboardSearch} onChange={(event) => setDashboardSearch(event.target.value)} placeholder="Search reference" /></label>
+                <ExpandableFilters
+                    className="rider-analytics-controls"
+                    toolbarContent={<label>Search order reference<input type="search" value={dashboardSearch} onChange={(event) => setDashboardSearch(event.target.value)} placeholder="Search reference" /></label>}
+                    activeFilterCount={Number(Boolean(dashboardSearch.trim())) + Number(Boolean(dashboardStatus)) + Number(Boolean(dashboardFrom)) + Number(Boolean(dashboardTo))}
+                    onReset={() => { setDashboardSearch(''); setDashboardStatus(''); setDashboardFrom(''); setDashboardTo(''); }}
+                >
                     <label>Delivery status<select value={dashboardStatus} onChange={(event) => setDashboardStatus(event.target.value)}>
                         <option value="">All statuses</option>
                         {riderStatuses.map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
                     </select></label>
                     <label>From date<input type="date" value={dashboardFrom} max={dashboardTo || undefined} onChange={(event) => setDashboardFrom(event.target.value)} /></label>
                     <label>To date<input type="date" value={dashboardTo} min={dashboardFrom || undefined} onChange={(event) => setDashboardTo(event.target.value)} /></label>
-                    <button type="button" onClick={() => { setDashboardSearch(''); setDashboardStatus(''); setDashboardFrom(''); setDashboardTo(''); }}>Clear filters</button>
-                </div>
+                </ExpandableFilters>
                 {summaryError && <p className="rider-delivery-error" role="alert">{summaryError} <button type="button" onClick={() => void refreshSummary(true)}>Try again</button></p>}
                 {summaryLoading && !summary ? <div className="rider-metric-grid rider-metric-grid-skeleton" role="status" aria-label="Loading rider dashboard">
                     {Array.from({ length: 8 }, (_, index) => <article className="rider-metric-skeleton" key={index}><span /><strong /></article>)}
@@ -1506,10 +1510,14 @@ function RiderDashboardContent({ user, onUserUpdated, onError, onLogout }: {
                 </section>}
                 {deliveryTab === 'assigned' && <section id="rider-assigned-deliveries" className="rider-assigned-deliveries" aria-label="My assigned deliveries">
                     <RiderRemittancePanel key={deliveryRevision} onSubmitted={() => setDeliveryRevision((revision) => revision + 1)} />
-                    <div className="rider-delivery-filters" role="search" aria-label="Filter my deliveries">
-                        <label><span className="rider-delivery-filter-label"><RiderDeliveryIcon name="search" />Search deliveries</span><span className="rider-delivery-filter-control"><input type="search" value={deliverySearch} onChange={(event) => { setDeliverySearch(event.target.value); setDeliveryPage(1); }} placeholder="Delivery or order reference, buyer, or seller" /></span></label>
+                    <ExpandableFilters
+                        className="rider-delivery-filters"
+                        toolbarContent={<label><span className="rider-delivery-filter-label"><RiderDeliveryIcon name="search" />Search deliveries</span><span className="rider-delivery-filter-control"><input type="search" value={deliverySearch} onChange={(event) => { setDeliverySearch(event.target.value); setDeliveryPage(1); }} placeholder="Delivery or order reference, buyer, or seller" /></span></label>}
+                        activeFilterCount={Number(Boolean(deliverySearch.trim())) + Number(Boolean(deliveryStatus))}
+                        onReset={() => { setDeliverySearch(''); setDeliveryStatus(''); setDeliveryPage(1); }}
+                    >
                         <label><span className="rider-delivery-filter-label"><RiderDeliveryIcon name="filter" />Delivery status</span><select value={deliveryStatus} onChange={(event) => { setDeliveryStatus(event.target.value); setDeliveryPage(1); }}><option value="">All statuses</option>{riderStatuses.map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}</select></label>
-                    </div>
+                    </ExpandableFilters>
                     {deliveryError && deliveries.length > 0 && <p className="rider-delivery-error" role="alert">{deliveryError} <button type="button" onClick={() => setDeliveryRevision((revision) => revision + 1)}>Try again</button></p>}
                     {deliveriesLoading ? <div className="rider-delivery-skeletons" role="status" aria-label="Loading assigned deliveries">
                         {Array.from({ length: 3 }, (_, index) => <article className="rider-delivery-skeleton" key={index}><span /><span /><span /></article>)}

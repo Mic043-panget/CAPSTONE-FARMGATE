@@ -1,6 +1,7 @@
 import React from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { addRoadTrail, createTruckMapIcon, fetchRoadRoute, type MapPoint } from '../../shared/maps';
 
 export type NearbyOrder = {
     id: number;
@@ -43,6 +44,7 @@ function point(latitude: number | null, longitude: number | null): Point | null 
 }
 
 function markerIcon(label: string, markerType: 'rider' | 'pickup' | 'dropoff', selected: boolean) {
+    if (markerType === 'rider') return createTruckMapIcon('rider-nearby-marker is-rider');
     return L.divIcon({
         className: `rider-nearby-marker is-${markerType} ${selected ? 'is-selected' : ''}`,
         html: `<span>${label}</span>`,
@@ -55,6 +57,7 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
     const containerRef = React.useRef<HTMLDivElement>(null);
     const mapRef = React.useRef<L.Map | null>(null);
     const markersRef = React.useRef<L.LayerGroup | null>(null);
+    const roadTrailRef = React.useRef<L.LayerGroup | null>(null);
     const riderMarkerRef = React.useRef<L.Marker | null>(null);
     const onSelectRef = React.useRef(onSelectOffer);
     const riderPoint = React.useMemo(
@@ -80,8 +83,10 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
             maxZoom: 19,
         }).addTo(map);
         const markers = L.layerGroup().addTo(map);
+        const roadTrail = L.layerGroup().addTo(map);
         mapRef.current = map;
         markersRef.current = markers;
+        roadTrailRef.current = roadTrail;
         const frame = requestAnimationFrame(() => map.invalidateSize());
 
         return () => {
@@ -89,6 +94,7 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
             map.remove();
             mapRef.current = null;
             markersRef.current = null;
+            roadTrailRef.current = null;
             riderMarkerRef.current = null;
         };
     }, [hasMapPoints]);
@@ -136,9 +142,9 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
         });
 
         if (riderPoint) {
-            riderMarkerRef.current = L.marker(riderPoint, { icon: markerIcon('You', 'rider', false) })
+            riderMarkerRef.current = L.marker(riderPoint, { icon: markerIcon('', 'rider', false) })
                 .addTo(markers)
-                .bindTooltip('Your last reported location');
+                .bindTooltip('Your live location');
             bounds.push(riderPoint);
         } else {
             riderMarkerRef.current = null;
@@ -154,7 +160,7 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
                 selected.delivery.order.dropoff_latitude_approximate,
                 selected.delivery.order.dropoff_longitude_approximate,
             );
-            const selectedBounds = [pickup, dropoff].filter((value): value is Point => value !== null);
+            const selectedBounds = [riderPoint, pickup, dropoff].filter((value): value is Point => value !== null);
             if (selectedBounds.length) {
                 map.fitBounds(L.latLngBounds(selectedBounds), { padding: [32, 32], maxZoom: 13 });
                 return;
@@ -163,6 +169,35 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
         if (bounds.length > 1) map.fitBounds(L.latLngBounds(bounds), { padding: [32, 32], maxZoom: 12 });
         else if (bounds.length === 1) map.setView(bounds[0], 12);
     }, [hasMapPoints, offers, riderPoint, selectedOfferId]);
+
+    React.useEffect(() => {
+        const map = mapRef.current;
+        const roadTrail = roadTrailRef.current;
+        roadTrail?.clearLayers();
+        if (!map || !roadTrail || selectedOfferId === null) return undefined;
+
+        const selected = offers.find((offer) => offer.id === selectedOfferId);
+        if (!selected) return undefined;
+        const pickup = point(selected.delivery.pickup_latitude_approximate, selected.delivery.pickup_longitude_approximate);
+        const dropoff = point(selected.delivery.order.dropoff_latitude_approximate, selected.delivery.order.dropoff_longitude_approximate);
+        const routePoints: MapPoint[] = [riderPoint, pickup, dropoff].filter((value): value is Point => value !== null);
+        if (routePoints.length < 2) return undefined;
+
+        const controller = new AbortController();
+        let active = true;
+        fetchRoadRoute(routePoints, controller.signal).then((route) => {
+            if (!active) return;
+            roadTrail.clearLayers();
+            roadTrail.addLayer(addRoadTrail(route, '#d86f3e'));
+        }).catch(() => {
+            // The dashed direct path remains visible when road routing is unavailable.
+        });
+
+        return () => {
+            active = false;
+            controller.abort();
+        };
+    }, [offers, riderPoint, selectedOfferId]);
 
     function recenterMap() {
         const map = mapRef.current;
@@ -185,6 +220,12 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
         /> : <div className="rider-nearby-map rider-nearby-map-empty" role="region" aria-label="Map of nearby delivery requests">
             <strong>Map location unavailable</strong>
             <span>Share your location or wait for an order with available map coordinates.</span>
+        </div>}
+        {hasMapPoints && <div className="farmgate-map-legend" aria-label="Map legend">
+            <span><i className="farmgate-map-legend-truck"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h11v11H3zM14 10h4l3 3v4h-7z" /><circle cx="7.5" cy="18" r="1.8" /><circle cx="17.5" cy="18" r="1.8" /></svg></i>Your live location</span>
+            <span><i className="farmgate-map-legend-dot is-pickup">P</i>Pickup</span>
+            <span><i className="farmgate-map-legend-dot is-dropoff">D</i>Drop-off</span>
+            {selectedOfferId !== null && <span><i className="farmgate-map-legend-route" />Road route</span>}
         </div>}
         {hasMapPoints && <button className="rider-map-recenter" type="button" aria-label={riderPoint ? 'Recenter map on your location' : 'Recenter map on nearby orders'} title="Recenter map" onClick={recenterMap}>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>

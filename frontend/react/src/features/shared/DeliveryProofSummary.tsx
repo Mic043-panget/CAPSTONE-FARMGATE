@@ -1,5 +1,5 @@
 import React from 'react';
-import api from '../../lib/api';
+import { PrivateFileViewer } from './PrivateFileViewer';
 
 function ProofMetadataIcon({ name }: { name: 'check' | 'calendar' | 'photo' }) {
     return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -18,34 +18,6 @@ export function DeliveryProofSummary({ deliveryId, hasProof, recipientConfirmed,
     recordedAt?: string | null;
     showMetadataIcons?: boolean;
 }) {
-    const [expanded, setExpanded] = React.useState(false);
-    const [imageUrl, setImageUrl] = React.useState('');
-    const [loading, setLoading] = React.useState(false);
-    const [error, setError] = React.useState('');
-
-    React.useEffect(() => {
-        if (!expanded || !hasProof) return undefined;
-        let active = true;
-        let objectUrl = '';
-        setLoading(true);
-        setError('');
-        api.get(`/api/deliveries/${deliveryId}/proof`, { responseType: 'blob' })
-            .then((response) => {
-                if (!active) return;
-                objectUrl = URL.createObjectURL(response.data);
-                setImageUrl(objectUrl);
-            })
-            .catch((requestError: any) => {
-                if (active) setError(requestError.userMessage ?? 'The private delivery photo could not be loaded. Try again.');
-            })
-            .finally(() => { if (active) setLoading(false); });
-        return () => {
-            active = false;
-            if (objectUrl) URL.revokeObjectURL(objectUrl);
-            setImageUrl('');
-        };
-    }, [deliveryId, expanded, hasProof]);
-
     return <section className="delivery-proof-summary" aria-label="Delivery proof">
         <h4>{showMetadataIcons && <ProofMetadataIcon name="photo" />}Proof of delivery</h4>
         {!hasProof
@@ -54,12 +26,11 @@ export function DeliveryProofSummary({ deliveryId, hasProof, recipientConfirmed,
                 <p>{showMetadataIcons && <ProofMetadataIcon name={recipientConfirmed ? 'check' : 'calendar'} />}{recipientConfirmed ? 'Recipient confirmation recorded' : 'Recipient confirmation unavailable'}{recipientName ? ` · ${recipientName}` : ''}</p>
                 <p>{showMetadataIcons && <ProofMetadataIcon name="calendar" />}Photo captured: {capturedAt ? new Date(capturedAt).toLocaleString() : 'Time unavailable'}</p>
                 {recordedAt && <p>{showMetadataIcons && <ProofMetadataIcon name="calendar" />}Proof saved: {new Date(recordedAt).toLocaleString()}</p>}
-                <button type="button" className="seller-inline-action" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-                    {showMetadataIcons && <ProofMetadataIcon name="photo" />}{expanded ? 'Hide delivery photo' : 'View private delivery photo'}
-                </button>
-                {loading && <p role="status">Loading private photo…</p>}
-                {error && <p role="alert">{error}</p>}
-                {expanded && imageUrl && <img className="delivery-proof-image" src={imageUrl} alt="Private delivery proof photo" />}
+                <PrivateFileViewer
+                    url={`/api/deliveries/${deliveryId}/proof`}
+                    fileName={`farmgate-delivery-proof-${deliveryId}`}
+                    title="Delivery proof photo"
+                />
             </>}
     </section>;
 }

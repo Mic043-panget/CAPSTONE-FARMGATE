@@ -3,6 +3,7 @@ import api, { initializeCsrf } from '../../lib/api';
 import { confirmAction } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { FarmgateDetailDialog } from './FarmgateDetailDialog';
 import { ViewDetailsAction } from '../../shared/components/Button';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
@@ -143,6 +144,13 @@ export function SystemCalendar({ role, onError, onOpenDelivery }: {
     onError: (message: string) => void;
     onOpenDelivery?: (deliveryId: number, orderReference?: string) => void;
 }) {
+    const [defaultDateRange] = React.useState(() => {
+        const today = new Date();
+        return {
+            from: dateOnly(startOfMonth(today)),
+            to: dateOnly(new Date(today.getFullYear(), today.getMonth() + 1, 0)),
+        };
+    });
     const [month, setMonth] = React.useState(() => startOfMonth(new Date()));
     const [entries, setEntries] = React.useState<CalendarEntry[]>([]);
     const [page, setPage] = React.useState(1);
@@ -153,10 +161,9 @@ export function SystemCalendar({ role, onError, onOpenDelivery }: {
     const [search, setSearch] = React.useState('');
     const [audience, setAudience] = React.useState('');
     const [creator, setCreator] = React.useState('');
-    const [dateFrom, setDateFrom] = React.useState(() => dateOnly(startOfMonth(new Date())));
-    const [dateTo, setDateTo] = React.useState(() => dateOnly(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0)));
+    const [dateFrom, setDateFrom] = React.useState(defaultDateRange.from);
+    const [dateTo, setDateTo] = React.useState(defaultDateRange.to);
     const [view, setView] = React.useState<'month' | 'list'>('month');
-    const [filtersOpen, setFiltersOpen] = React.useState(false);
     const [loading, setLoading] = React.useState(true);
     const [error, setError] = React.useState('');
     const [revision, setRevision] = React.useState(0);
@@ -425,11 +432,21 @@ export function SystemCalendar({ role, onError, onOpenDelivery }: {
         </div>
 
         <div className="calendar-toolbar">
-            {role === 'ADMIN' && <button className="calendar-admin-filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="calendar-admin-filters" onClick={() => setFiltersOpen((open) => !open)}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.5 7.5v5L10 19v-6.5z" /></svg>
-                <span>Filters</span>
-            </button>}
-            <div id={role === 'ADMIN' ? 'calendar-admin-filters' : undefined} className={`calendar-filters${role === 'ADMIN' ? ` calendar-admin-filters${filtersOpen ? ' is-open' : ''}` : ''}`}>
+            <ExpandableFilters
+                className="calendar-filters"
+                activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(category)) + Number(Boolean(status)) + Number(dateFrom !== defaultDateRange.from) + Number(dateTo !== defaultDateRange.to) + Number(Boolean(audience)) + Number(Boolean(creator))}
+                onReset={() => {
+                    setSearch('');
+                    setCategory('');
+                    setStatus('');
+                    setAudience('');
+                    setCreator('');
+                    setDateFrom(defaultDateRange.from);
+                    setDateTo(defaultDateRange.to);
+                    setMonth(startOfMonth(new Date()));
+                    setPage(1);
+                }}
+            >
                 <label>Search<input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search events" /></label>
                 <label>Category<select value={category} onChange={(event) => { setCategory(event.target.value); setPage(1); }}>
                     <option value="">All categories</option>
@@ -450,7 +467,7 @@ export function SystemCalendar({ role, onError, onOpenDelivery }: {
                     <label>Audience<select value={audience} onChange={(event) => { setAudience(event.target.value); setPage(1); }}><option value="">All audiences</option>{['PUBLIC', 'BUYERS', 'SELLERS', 'RIDERS', 'ADMINS'].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
                     <label>Creator name<input type="search" value={creator} onChange={(event) => { setCreator(event.target.value); setPage(1); }} placeholder="Search creator name" /></label>
                 </>}
-            </div>
+            </ExpandableFilters>
             <div className="calendar-month-control">
                 <button type="button" aria-label="Previous month" onClick={() => moveMonth(-1)}>‹</button>
                 <h3>{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone })}</h3>
@@ -504,7 +521,7 @@ export function SystemCalendar({ role, onError, onOpenDelivery }: {
                             {entry.source_type === 'DELIVERY' && entry.order_reference && <p><strong>Order:</strong> {entry.order_reference}</p>}
                             {entry.source_type === 'DELIVERY' && onOpenDelivery && <button className="calendar-related-link" type="button" onClick={() => onOpenDelivery(entry.record_id, entry.order_reference)}>Open assigned delivery</button>}
                             {entry.creator && <p><strong>Organizer:</strong> {entry.creator}</p>}
-                            <ViewDetailsAction className="calendar-related-link" contextLabel={`${entry.source_type.toLowerCase()} ${entry.title}`} onClick={() => openEntry(entry)} />
+                            <ViewDetailsAction contextLabel={`${entry.source_type.toLowerCase()} ${entry.title}`} onClick={() => openEntry(entry)} />
                             {canManage && <div className="calendar-actions">
                                 {canEdit && <button type="button" onClick={() => beginEdit(entry)}>Edit</button>}
                                 {canEdit && <button type="button" onClick={() => void cancelEvent(entry)}>Cancel event</button>}

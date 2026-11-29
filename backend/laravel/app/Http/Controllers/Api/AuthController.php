@@ -328,7 +328,7 @@ class AuthController extends Controller
 
     public function updatePhoto(Request $request): JsonResponse
     {
-        abort_unless(in_array($request->user()?->role, [Role::BUYER, Role::RIDER], true), 403);
+        abort_unless(in_array($request->user()?->role, [Role::BUYER, Role::SELLER, Role::RIDER], true), 403);
         $data = $request->validate(['photo' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:10240', new ValidFarmgateImage]]);
         $user = $request->user();
 
@@ -361,7 +361,7 @@ class AuthController extends Controller
 
     public function deletePhoto(Request $request): JsonResponse
     {
-        abort_unless(in_array($request->user()?->role, [Role::BUYER, Role::RIDER], true), 403);
+        abort_unless(in_array($request->user()?->role, [Role::BUYER, Role::SELLER, Role::RIDER], true), 403);
         $user = $request->user();
         if ($user->profile_photo_path) {
             Storage::disk('public')->delete($user->profile_photo_path);

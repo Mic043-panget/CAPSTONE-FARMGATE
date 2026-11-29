@@ -3,6 +3,8 @@ import api, { initializeCsrf } from '../../lib/api';
 import { showSuccess } from '../../lib/alerts';
 import { ACCEPTED_IMAGE_TYPES, IMAGE_UPLOAD_HINT, MAX_IMAGE_UPLOAD_BYTES } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
 
 type FeedbackForm = 'review' | 'complaint' | 'return' | null;
 const caseReasons = [
@@ -118,10 +120,7 @@ function MediaPicker({ label, files, onChange, onError }: { label: string; files
 }
 
 function SavedMedia({ files }: { files?: Media[] }) {
-    if (!files?.length) return null;
-    return <div className="case-saved-media">{files.map((file) => file.mime_type.startsWith('video/')
-        ? <video key={file.id} src={file.url} controls aria-label={file.original_name} />
-        : <a key={file.id} href={file.url} target="_blank" rel="noreferrer"><img src={file.url} alt={file.original_name} /></a>)}</div>;
+    return <PrivateMediaList files={files} />;
 }
 
 export function OrderCasePanel({ order, onError }: { order: CaseOrder; onError: (message: string) => void }) {
@@ -337,7 +336,7 @@ export function OrderCasePanel({ order, onError }: { order: CaseOrder; onError: 
             {item.requested_amount && <p>Requested livestock amount: PHP {Number(item.requested_amount).toFixed(2)} · Refund: {item.refund_status.replaceAll('_', ' ')}{item.approved_refund_amount ? ` · Approved PHP ${Number(item.approved_refund_amount).toFixed(2)}` : ''}</p>}
             {!!item.requested_items?.length && <ul>{item.requested_items.map((selected) => <li key={`${selected.name}-${selected.quantity}`}>{selected.quantity} × {selected.name} · requested PHP {Number(selected.requested_amount).toFixed(2)}</li>)}</ul>}
             {item.resolution_reason && <p>Resolution: {item.resolution_reason}</p>}
-            {item.payout_evidence_url && <a href={item.payout_evidence_url} target="_blank" rel="noreferrer">View COD payout evidence</a>}
+            {item.payout_evidence_url && <PrivateFileViewer url={item.payout_evidence_url} fileName={`farmgate-cod-payout-evidence-${item.case_reference}`} title="COD payout evidence" />}
             <SavedMedia files={item.evidence_media} />
             <ol className="order-case-messages">{item.messages?.map((message) => <li key={message.id}><strong>{message.sender?.name ?? 'Participant'}</strong><time>{new Date(message.created_at).toLocaleString()}</time><p>{message.message}</p><SavedMedia files={message.media_files} /></li>)}</ol>
             {!['RESOLVED', 'REJECTED'].includes(item.status) && <div className="order-case-reply">

@@ -3,10 +3,12 @@ import { ViewDetailsAction } from '../../shared/components/Button';
 import api, { initializeCsrf } from '../../lib/api';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { TabNav } from '../../shared/components/TabNav';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
 import { confirmAction, showSuccess } from '../../lib/alerts';
 import { FarmgateDetailDialog } from '../shared/FarmgateDetailDialog';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
 
 type RiderDocument = {
     id: number;
@@ -15,6 +17,7 @@ type RiderDocument = {
     mime_type: string;
     size: number;
     view_url: string;
+    download_url: string;
 };
 type History = {
     id: number;
@@ -107,7 +110,7 @@ function RiderFieldIcon({ type }: { type: 'person' | 'email' | 'date' | 'plate' 
 function DocumentList({ documents, onDelete }: { documents: RiderDocument[]; onDelete?: (id: number) => void }) {
     return <div className="rider-review-documents">{documents.map((document) => <article key={document.id}>
         <div><strong>{documentLabel(document.document_type)}</strong><small>{document.original_name} · {(document.size / 1024 / 1024).toFixed(1)} MB</small></div>
-        <a href={document.view_url} target="_blank" rel="noreferrer">View (expires in 5 minutes)</a>
+        <PrivateFileViewer url={document.view_url} downloadUrl={document.download_url} fileName={document.original_name} mimeType={document.mime_type} title={`${documentLabel(document.document_type)} document`} />
         {onDelete && <button type="button" className="seller-text-action" onClick={() => onDelete(document.id)}>Delete document</button>}
     </article>)}</div>;
 }
@@ -125,7 +128,6 @@ export function RiderApplicationQueue({ onError, initialApplicationId, onInitial
     const [vehicleSearch, setVehicleSearch] = React.useState('');
     const [vehicleStatus, setVehicleStatus] = React.useState('PENDING');
     const [sort, setSort] = React.useState<'newest' | 'oldest'>('newest');
-    const [filtersOpen, setFiltersOpen] = React.useState(false);
     const [page, setPage] = React.useState(1);
     const [applications, setApplications] = React.useState<Application[]>([]);
     const [vehicleChanges, setVehicleChanges] = React.useState<VehicleChange[]>([]);
@@ -259,12 +261,10 @@ export function RiderApplicationQueue({ onError, initialApplicationId, onInitial
         { value: 'MORE_INFORMATION_REQUIRED', label: 'More info required' },
     ];
     const applicationDetailsButton = (application: Application) => <ViewDetailsAction
-        className="rider-view-details"
         contextLabel={`rider application ${application.application_reference}`}
         onClick={() => void openApplication(application.id)}
     />;
     const vehicleDetailsButton = (change: VehicleChange) => <ViewDetailsAction
-        className="rider-view-details"
         contextLabel={`vehicle update ${change.vehicle_reference}`}
         onClick={() => void openVehicle(change.id)}
     />;
@@ -275,21 +275,22 @@ export function RiderApplicationQueue({ onError, initialApplicationId, onInitial
             <button type="button" className="rider-review-refresh" onClick={() => void load()} disabled={loading}>Refresh</button>
         </header>
         <div className="rider-review-tabs" role="tablist" aria-label="Rider review queue">
-            <button type="button" role="tab" aria-selected={tab === 'applications'} onClick={() => { setTab('applications'); setPage(1); setFiltersOpen(false); }}>Applications</button>
-            <button type="button" role="tab" aria-selected={tab === 'vehicles'} onClick={() => { setTab('vehicles'); setPage(1); setFiltersOpen(false); }}>Vehicle updates</button>
+            <button type="button" role="tab" aria-selected={tab === 'applications'} onClick={() => { setTab('applications'); setPage(1); }}>Applications</button>
+            <button type="button" role="tab" aria-selected={tab === 'vehicles'} onClick={() => { setTab('vehicles'); setPage(1); }}>Vehicle updates</button>
         </div>
         {tab === 'applications' && <>
             <div className="rider-review-toolbar">
                 <label className="rider-review-search"><span>Search applications</span><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Application reference, name, or email" /></label>
                 <div className="rider-review-toolbar-controls">
                     <label className="rider-review-sort"><span>Sort by</span><select value={sort} onChange={(event) => { setSort(event.target.value as 'newest' | 'oldest'); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
-                    <button className="rider-review-filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="rider-application-filters" onClick={() => setFiltersOpen((open) => !open)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.5 7.5v5L10 19v-6.5z" /></svg><span>Filter</span></button>
                 </div>
             </div>
-            <fieldset id="rider-application-filters" className={`rider-review-filter-group${filtersOpen ? ' is-open' : ''}`}>
-                <legend>Application status</legend>
-                <TabNav className="rider-review-status-tabs" label="Application status" value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={statuses} />
-            </fieldset>
+            <ExpandableFilters className="rider-review-filter-content" activeFilterCount={Number(Boolean(status))} onReset={() => { setStatus(''); setPage(1); }}>
+                <fieldset className="rider-review-filter-group">
+                    <legend>Application status</legend>
+                    <TabNav className="rider-review-status-tabs" label="Application status" value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={statuses} />
+                </fieldset>
+            </ExpandableFilters>
             {loading ? <LoadingSkeleton variant="table" count={4} columns={6} label="Loading rider applications" />
                 : loadError ? <p className="rider-review-state rider-review-error" role="alert">{loadError}<button type="button" onClick={() => void load()}>Try again</button></p>
                     : applications.length ? <div className="rider-review-table-wrap">
@@ -322,13 +323,14 @@ export function RiderApplicationQueue({ onError, initialApplicationId, onInitial
                 <label className="rider-review-search"><span>Search vehicle updates</span><input value={vehicleSearch} onChange={(event) => { setVehicleSearch(event.target.value); setPage(1); }} placeholder="Reference, rider, email, or plate" /></label>
                 <div className="rider-review-toolbar-controls">
                     <label className="rider-review-sort"><span>Sort by</span><select value={sort} onChange={(event) => { setSort(event.target.value as 'newest' | 'oldest'); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
-                    <button className="rider-review-filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="rider-vehicle-filters" onClick={() => setFiltersOpen((open) => !open)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.5 7.5v5L10 19v-6.5z" /></svg><span>Filter</span></button>
                 </div>
             </div>
-            <fieldset id="rider-vehicle-filters" className={`rider-review-filter-group${filtersOpen ? ' is-open' : ''}`}>
-                <legend>Vehicle update status</legend>
-                <TabNav className="rider-review-status-tabs" label="Vehicle update status" value={vehicleStatus} onChange={(value) => { setVehicleStatus(value); setPage(1); }} options={vehicleStatuses} />
-            </fieldset>
+            <ExpandableFilters className="rider-review-filter-content" activeFilterCount={Number(vehicleStatus !== 'PENDING')} onReset={() => { setVehicleStatus('PENDING'); setPage(1); }}>
+                <fieldset className="rider-review-filter-group">
+                    <legend>Vehicle update status</legend>
+                    <TabNav className="rider-review-status-tabs" label="Vehicle update status" value={vehicleStatus} onChange={(value) => { setVehicleStatus(value); setPage(1); }} options={vehicleStatuses} />
+                </fieldset>
+            </ExpandableFilters>
             {loading ? <LoadingSkeleton variant="table" count={4} columns={7} label="Loading vehicle updates" />
                 : loadError ? <p className="rider-review-state rider-review-error" role="alert">{loadError}<button type="button" onClick={() => void load()}>Try again</button></p>
                     : vehicleChanges.length ? <div className="rider-review-table-wrap">

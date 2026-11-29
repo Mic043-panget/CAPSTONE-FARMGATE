@@ -1027,6 +1027,11 @@ class RiderApplicationController extends Controller
                 now()->addMinutes(5),
                 ['document' => $document->id],
             ),
+            'download_url' => URL::temporarySignedRoute(
+                'rider-documents.show',
+                now()->addMinutes(5),
+                ['document' => $document->id, 'original' => 1],
+            ),
         ];
     }
 

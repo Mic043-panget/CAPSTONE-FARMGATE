@@ -65,7 +65,7 @@ export function AdminDeliveryDetails({ deliveryId, deliveryReference, onError, o
     }, [deliveryId, onError, open, revision]);
 
     return <>
-        <ViewDetailsAction contextLabel={`delivery ${deliveryReference}`} className="admin-inline-action" onClick={() => setOpen(true)} />
+        <ViewDetailsAction contextLabel={`delivery ${deliveryReference}`} onClick={() => setOpen(true)} />
         {open && <FarmgateDetailDialog
             eyebrow="Delivery details"
             title={delivery?.delivery_reference ?? 'Delivery'}

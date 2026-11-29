@@ -463,6 +463,9 @@ export function AIChatPage({ role, reportContext: incomingReport, onBack, initia
                         resolution_status: context.resolution_status,
                         amount_min: context.amount_min,
                         amount_max: context.amount_max,
+                        category_id: context.category_id,
+                        listing_id: context.listing_id,
+                        seller_id: context.seller_id,
                     } } : {}),
                     ...(contextCleared && !context ? { clear_report_context: true } : {}),
                 };

@@ -4,7 +4,7 @@ import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import api, { initializeCsrf } from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
-import { useAccessibleDialog } from '../../shared/hooks/useAccessibleDialog';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
 
 type Media = { id: number; mime_type: string; original_name: string; url: string };
 type Message = { id: number; message: string; sender?: { name: string; role?: string }; created_at: string; media_files?: Media[] };
@@ -34,21 +34,8 @@ type Complaint = {
 const money = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 
 function CaseMedia({ files }: { files?: Media[] }) {
-    const [selected, setSelected] = React.useState<Media | null>(null);
-    const previewRef = useAccessibleDialog<HTMLElement>(Boolean(selected), () => setSelected(null));
     if (!files?.length) return <p className="complaint-muted">No evidence attached.</p>;
-
-    return <>
-        <div className="case-saved-media complaint-evidence">{files.map((file) => file.mime_type.startsWith('video/')
-            ? <figure key={file.id}><video src={file.url} controls preload="metadata" aria-label={file.original_name} /><figcaption>{file.original_name}</figcaption></figure>
-            : <figure key={file.id}><button className="complaint-evidence-preview" type="button" onClick={() => setSelected(file)} aria-label={`View full-size image: ${file.original_name}`}><img src={file.url} alt={file.original_name} /></button><figcaption>{file.original_name}</figcaption></figure>)}</div>
-        {selected && <div className="complaint-preview-backdrop" role="presentation" onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelected(null);
-        }}><section ref={previewRef} className="complaint-preview-dialog" role="dialog" aria-modal="true" aria-labelledby={`seller-complaint-preview-${selected.id}`}>
-            <header><h4 id={`seller-complaint-preview-${selected.id}`}>{selected.original_name}</h4><button type="button" onClick={() => setSelected(null)} aria-label="Close evidence preview">Close</button></header>
-            <img src={selected.url} alt={selected.original_name} />
-        </section></div>}
-    </>;
+    return <PrivateMediaList files={files} className="complaint-evidence" />;
 }
 
 export function ComplaintList({ onError, initialCaseReference, onInitialCaseHandled }: {
@@ -156,7 +143,7 @@ export function ComplaintList({ onError, initialCaseReference, onInitialCaseHand
                     <span className="complaint-compact-field" data-label="Status"><span className={`complaint-status complaint-status-${complaint.status.toLowerCase()}`}>{complaint.status.replaceAll('_', ' ')}</span></span>
                     <span className="complaint-compact-field" data-label="Buyer">{complaint.opener?.name ?? 'Buyer'}</span>
                     <span className="complaint-compact-field" data-label="Requested amount">{complaint.requested_amount != null ? money.format(Number(complaint.requested_amount)) : '—'}</span>
-                    <ViewDetailsAction className="complaint-expand-button" contextLabel={`case ${complaint.case_reference}`} expanded={expanded} controls={detailsId} onClick={() => setExpandedCases((current) => ({ ...current, [complaint.id]: !current[complaint.id] }))} />
+                    <ViewDetailsAction contextLabel={`case ${complaint.case_reference}`} expanded={expanded} controls={detailsId} onClick={() => setExpandedCases((current) => ({ ...current, [complaint.id]: !current[complaint.id] }))} />
                 </div>
                 <div id={detailsId} className="complaint-case-details seller-complaint-details" hidden={!expanded}>
                     <header className="complaint-case-header"><div><p className="eyebrow">{complaint.case_reference} · {complaint.case_type === 'RETURN_REFUND' ? 'Return / refund' : 'Complaint'}</p><h3>{reason}</h3>{complaint.order?.order_reference && <p className="seller-complaint-order">Order reference: <strong>{complaint.order.order_reference}</strong></p>}</div><span className={`complaint-status complaint-status-${complaint.status.toLowerCase()}`}>{complaint.status.replaceAll('_', ' ')}</span></header>

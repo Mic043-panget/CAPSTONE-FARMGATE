@@ -129,19 +129,21 @@ class DeliveryVerificationService
             abort_if(! hash_equals($hash, hash('sha256', $data['qr_token'])), 422, 'Invalid QR code.');
             $verificationLatitude = $data['latitude'] ?? null;
             $verificationLongitude = $data['longitude'] ?? null;
-            abort_if($verificationLatitude === null || $verificationLongitude === null, 422, 'Allow device location to verify the scan at the pickup or delivery location.');
-            abort_if($latitude === null || $longitude === null, 422, 'The saved '.($purpose === 'pickup' ? 'seller pickup' : 'buyer delivery').' pin is unavailable, so distance verification cannot be completed.');
-            $verificationRadius = max(0, $this->settings->getDecimal('delivery_verification_radius_meters'));
-            abort_if(
-                $this->distanceMeters(
-                    (float) $latitude,
-                    (float) $longitude,
-                    (float) $verificationLatitude,
-                    (float) $verificationLongitude,
-                ) > $verificationRadius,
-                422,
-                'You are outside the configured '.number_format($verificationRadius).' metre verification radius for this '.($purpose === 'pickup' ? 'seller pickup' : 'buyer delivery').' location.',
-            );
+            if ($this->settings->getBoolean('qr_location_verification_enabled')) {
+                abort_if($verificationLatitude === null || $verificationLongitude === null, 422, 'Allow device location to verify the scan at the pickup or delivery location.');
+                abort_if($latitude === null || $longitude === null, 422, 'The saved '.($purpose === 'pickup' ? 'seller pickup' : 'buyer delivery').' pin is unavailable, so distance verification cannot be completed.');
+                $verificationRadius = max(0, $this->settings->getDecimal('delivery_verification_radius_meters'));
+                abort_if(
+                    $this->distanceMeters(
+                        (float) $latitude,
+                        (float) $longitude,
+                        (float) $verificationLatitude,
+                        (float) $verificationLongitude,
+                    ) > $verificationRadius,
+                    422,
+                    'You are outside the configured '.number_format($verificationRadius).' metre verification radius for this '.($purpose === 'pickup' ? 'seller pickup' : 'buyer delivery').' location.',
+                );
+            }
 
             $fromStatus = $locked->status;
             $attributes = [

@@ -180,7 +180,7 @@ class RiderPayoutController extends Controller
         abort_unless(filled($path), 404, 'Rider payout receipt is unavailable.');
         $disk = Storage::disk('delivery_proofs');
         $previewPath = app(ImageUploadService::class)->previewPath($path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $request->boolean('original') && $disk->exists($previewPath);
         $streamPath = $usePreview ? $previewPath : $path;
         abort_unless($disk->exists($streamPath), 404, 'Rider payout receipt is unavailable.');
 

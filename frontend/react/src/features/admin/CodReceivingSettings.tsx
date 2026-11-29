@@ -4,6 +4,7 @@ import { confirmAction } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
 
 type ReceivingMethod = {
     id: number;
@@ -516,8 +517,11 @@ export function CodReceivingSettings({
         {loading ? <p className="payments-loading" role="status">Loading payment configuration…</p>
             : loadError ? <p className="payments-load-error" role="alert">{loadError} <button type="button" onClick={() => void refresh()}>Try again</button></p>
                 : <>
-            <section className="payments-settings-card" aria-labelledby="payments-method-summary-title">
-                <div className="payments-section-heading"><div><h3 id="payments-method-summary-title">Farmgate COD receiving</h3></div></div>
+            <ResponsiveSettingsDisclosure
+                className="payments-settings-card"
+                labelledBy="payments-method-summary-title"
+                summary={<div className="payments-section-heading"><div><h3 id="payments-method-summary-title">Farmgate COD receiving</h3></div></div>}
+            >
                 <div className="payments-configuration-grid">
                     <article><PaymentsSettingsIcon name="bank" /><span>Active bank methods</span><strong>{summary?.receiving_methods.active_bank ?? 0}</strong></article>
                     <article><PaymentsSettingsIcon name="qr" /><span>Active QR methods</span><strong>{summary?.receiving_methods.active_qr ?? 0}</strong></article>
@@ -569,10 +573,13 @@ export function CodReceivingSettings({
                         </form>
                     </details>
                 </div>
-            </section>
+            </ResponsiveSettingsDisclosure>
 
-            <section className="payments-settings-card" aria-labelledby="seller-payout-policy-title">
-                <div className="payments-section-heading"><div><h3 id="seller-payout-policy-title">Seller Payout Policy</h3></div></div>
+            <ResponsiveSettingsDisclosure
+                className="payments-settings-card"
+                labelledBy="seller-payout-policy-title"
+                summary={<div className="payments-section-heading"><div><h3 id="seller-payout-policy-title">Seller Payout Policy</h3></div></div>}
+            >
                 <details className="payments-more-information">
                     <summary>Policy workflow</summary>
                     <p>Authorized admins enter policy terms. Amendments compare proposed terms with the effective version; approval and publication are separate audited actions.</p>
@@ -602,7 +609,7 @@ export function CodReceivingSettings({
                             </details>
                         </div>}
                         <details><summary>Review policy text</summary><pre>{policy.policy_text}</pre></details>
-                        {policy.supporting_document_url && <a href={policy.supporting_document_url} target="_blank" rel="noreferrer">View private supporting document</a>}
+                        {policy.supporting_document_url && <PrivateFileViewer url={policy.supporting_document_url} downloadUrl={policy.supporting_document_url} fileName={`farmgate-payout-policy-${policy.version}`} title="Supporting payout policy document" />}
                         {!policy.supporting_document_url && <p className="payments-inline-note">The policy text is the approved source.</p>}
                         <details className="payments-policy-audit">
                             <summary>Audit history</summary>
@@ -654,10 +661,13 @@ export function CodReceivingSettings({
                         {amendmentBasePolicyId !== null && <button className="payments-text-button" type="button" onClick={clearPolicyDraft}>Cancel amendment</button>}
                     </div>
                 </form>}
-            </section>
+            </ResponsiveSettingsDisclosure>
 
-            <section className="payments-settings-card" aria-labelledby="seller-payout-controls-title">
-                <div className="payments-section-heading"><div><h3 id="seller-payout-controls-title">Seller payout controls</h3><span className={`status-pill ${summary?.manual_seller_payouts_enabled ? 'status-active' : ''}`}>{summary?.manual_seller_payouts_enabled ? 'Manual payout recording enabled' : 'Manual payout recording disabled'}</span></div></div>
+            <ResponsiveSettingsDisclosure
+                className="payments-settings-card"
+                labelledBy="seller-payout-controls-title"
+                summary={<div className="payments-section-heading"><div><h3 id="seller-payout-controls-title">Seller payout controls</h3><span className={`status-pill ${summary?.manual_seller_payouts_enabled ? 'status-active' : ''}`}>{summary?.manual_seller_payouts_enabled ? 'Manual payout recording enabled' : 'Manual payout recording disabled'}</span></div></div>}
+            >
                 <p className="payments-security-note">Manual recording only. Farmgate does not initiate bank or PayMongo transfers.</p>
                 <div className="payments-configuration-grid">
                     <article><PaymentsSettingsIcon name="verified" /><span>Verified destinations</span><strong>{summary?.manual_payout_prerequisites.verified_destination_count ?? 0}</strong></article>
@@ -689,9 +699,50 @@ export function CodReceivingSettings({
                     </table></div>}
                     {destinations && destinations.last_page > 1 && <Pagination page={destinationPage} lastPage={destinations.last_page} onChange={setDestinationPage} label="Seller payout destination pages" />}
                 </div>
-            </section>
+            </ResponsiveSettingsDisclosure>
         </>}
     </section>;
+}
+
+function ResponsiveSettingsDisclosure({
+    className,
+    labelledBy,
+    summary,
+    children,
+}: {
+    className: string;
+    labelledBy: string;
+    summary: React.ReactNode;
+    children: React.ReactNode;
+}) {
+    const [expanded, setExpanded] = React.useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 761px)').matches);
+
+    React.useEffect(() => {
+        const desktopQuery = window.matchMedia('(min-width: 761px)');
+        const syncExpanded = (event: MediaQueryListEvent) => setExpanded(event.matches);
+        desktopQuery.addEventListener('change', syncExpanded);
+        return () => desktopQuery.removeEventListener('change', syncExpanded);
+    }, []);
+
+    return <details
+        className={`payments-responsive-disclosure ${className}`}
+        aria-labelledby={labelledBy}
+        open={expanded}
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+        <summary
+            className="payments-settings-disclosure-summary"
+            onClick={(event) => {
+                if (window.matchMedia('(min-width: 761px)').matches) event.preventDefault();
+            }}
+        >
+            {summary}
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m6 9 6 6 6-6" />
+            </svg>
+        </summary>
+        <div className="payments-settings-disclosure-content">{children}</div>
+    </details>;
 }
 
 function ReceivingMethodCard({
@@ -713,8 +764,11 @@ function ReceivingMethodCard({
         ? method.method_type === 'PAYMONGO_QR' ? 'PayMongo receiving QR' : 'Online banking QR'
         : 'Bank account';
 
-    return <article className="cod-receiving-method">
-        <div className="payments-section-heading"><div><h5>{method.label}</h5><span className={`status-pill ${method.status === 'ACTIVE' ? 'status-active' : ''}`}>{method.status.replaceAll('_', ' ')}</span></div><span>{methodLabel}</span></div>
+    return <ResponsiveSettingsDisclosure
+        className="cod-receiving-method"
+        labelledBy={`cod-receiving-method-${method.id}`}
+        summary={<div className="payments-section-heading"><div><h5 id={`cod-receiving-method-${method.id}`}>{method.label}</h5><span className={`status-pill ${method.status === 'ACTIVE' ? 'status-active' : ''}`}>{method.status.replaceAll('_', ' ')}</span></div><span>{methodLabel}</span></div>}
+    >
         <details className="payments-method-instructions"><summary>Rider instructions</summary><p>{method.instructions}</p></details>
         <dl className="payments-method-details"><div><dt>Account holder</dt><dd>{method.account_holder_masked ?? '—'}</dd></div><div><dt>Bank / institution</dt><dd>{method.bank_name ?? '—'}</dd></div><div><dt>Account</dt><dd>{method.account_number_masked ?? '—'}</dd></div></dl>
         {method.qr_url && <a href={method.qr_url} target="_blank" rel="noreferrer">Review private receiving QR</a>}
@@ -762,5 +816,5 @@ function ReceivingMethodCard({
         {method.status === 'ACTIVE' && <details className="payments-method-action"><summary>Disable</summary><div className="cod-receiving-verification"><label>Reason to disable<input maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} /></label><button type="button" className="seller-inline-action" disabled={busy} onClick={onDeactivate}>Disable receiving method</button></div></details>}
         {method.status === 'DISABLED' && <details className="payments-method-action"><summary>Re-enable</summary><div className="cod-receiving-verification"><label>Reason to re-enable<input maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} /></label><button type="button" className="seller-inline-action" disabled={busy} onClick={onEnable}>Request reactivation</button><p>A different admin must verify the method before riders can use it.</p></div></details>}
         {method.histories?.length ? <details className="payments-method-action"><summary>Audit history</summary>{method.histories.map((entry, index) => <p key={`${entry.action}-${index}`}>{entry.action} · {entry.actor?.name ?? 'Admin'} · {new Date(entry.created_at).toLocaleString()} · {entry.reason}</p>)}</details> : null}
-    </article>;
+    </ResponsiveSettingsDisclosure>;
 }

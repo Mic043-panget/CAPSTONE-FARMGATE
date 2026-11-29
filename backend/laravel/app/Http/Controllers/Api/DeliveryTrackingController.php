@@ -147,8 +147,8 @@ class DeliveryTrackingController extends Controller
         abort_if($delivery->rider_id !== $request->user()->id, 403);
         $data = $request->validate([
             'qr_token' => ['required', 'string', 'regex:/^[A-Za-z0-9]{64}$/'],
-            'latitude' => ['required', 'numeric', 'between:-90,90'],
-            'longitude' => ['required', 'numeric', 'between:-180,180'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
         ]);
         $updated = $verification->verify($delivery, $request->user(), 'delivery', $data);
 
@@ -226,7 +226,7 @@ class DeliveryTrackingController extends Controller
 
         $path = $delivery->delivery_proof_path;
         $previewPath = app(ImageUploadService::class)->previewPath($path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $request->boolean('original') && $disk->exists($previewPath);
         $streamPath = $usePreview ? $previewPath : $path;
 
         return response()->stream(function () use ($disk, $streamPath): void {
@@ -325,8 +325,8 @@ class DeliveryTrackingController extends Controller
         abort_if($delivery->rider_id !== $request->user()->id, 403);
         $data = $request->validate([
             'qr_token' => ['required', 'string', 'regex:/^[A-Za-z0-9]{64}$/'],
-            'latitude' => ['required', 'numeric', 'between:-90,90'],
-            'longitude' => ['required', 'numeric', 'between:-180,180'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
         ]);
 
         $updated = $verification->verify($delivery, $request->user(), $purpose, $data);

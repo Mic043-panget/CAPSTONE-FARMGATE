@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { BuyerCart } from './features/buyer/BuyerCart';
 import { CheckoutPage } from './features/buyer/CheckoutPage';
 import { ListingDetails } from './features/buyer/ListingDetails';
+import { ProductBrowsePage } from './features/buyer/ProductBrowsePage';
 import { NotificationsPage } from './features/buyer/NotificationsPage';
 import { AdminWorkspace } from './features/admin/AdminWorkspace';
 import { RiderDashboard } from './features/rider/RiderDashboard';
@@ -19,12 +20,25 @@ import api, { initializeCsrf } from './lib/api';
 import { confirmAction, showError, showInfo, showSuccess } from './lib/alerts';
 import type { Category, Listing, User } from './shared/types';
 import { InstallFarmgatePrompt, useInstallFarmgatePrompt } from './shared/components/InstallFarmgatePrompt';
+import { ListingCardInsights } from './shared/components/ListingCardInsights';
+import { ExpandableFilters } from './shared/components/ExpandableFilters';
 import { AppErrorBoundary } from './shared/components/AppErrorBoundary';
 import { ValidatedField } from './shared/components/ValidatedField';
+import { useFormValidation } from './shared/hooks/useFormValidation';
+import { usePasswordPolicy } from './shared/hooks/usePasswordPolicy';
+import { useListingDeliveryEstimates } from './shared/hooks/useListingDeliveryEstimates';
 import { NavigationBadge, navigationBadgeLabel } from './shared/components/NavigationBadge';
 import { RequestProgress } from './shared/components/RequestProgress';
+import { AppIntro } from './shared/components/AppIntro';
+import { requestBuyerCoordinates } from './shared/geolocation';
 import { ForgotPasswordForm, PasswordResetPage } from './shared/components/PasswordReset';
-import { email as validateEmail, password as validatePassword, required } from './shared/validation';
+import {
+    email as validateEmail,
+    password as validatePassword,
+    passwordConfirmation as validatePasswordConfirmation,
+    philippineMobileNumber,
+    required,
+} from './shared/validation';
 import './app.css';
 import './account-workflows.css';
 
@@ -42,9 +56,17 @@ type AiListingSearchFilters = {
     max_age_months: number | null;
     min_price: number | null;
     max_price: number | null;
+    min_estimated_weight_kg: number | null;
+    max_estimated_weight_kg: number | null;
+    min_quantity: number | null;
+    max_quantity: number | null;
+    quantity_unit: 'HEAD' | 'KG' | null;
+    quantity_intent: 'ORDER' | 'AVAILABLE' | null;
+    interpretation_note: string | null;
     pricing_type: 'PER_HEAD' | 'PER_KILO' | null;
     sort: 'newest' | 'price_asc' | 'price_desc';
 };
+type ListingBrowseContext = { kind: 'marketplace' } | { kind: 'fixed'; listings: Listing[] };
 const pesoPrice = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function formatListingAge(months: number): string {
@@ -126,6 +148,11 @@ function listingIdFromHash(hash: string): number | null {
     return match ? Number(match[1]) : null;
 }
 
+function browseListingIdFromHash(hash: string): number | null {
+    const match = /^#browse-listing\/(\d+)$/.exec(hash);
+    return match ? Number(match[1]) : null;
+}
+
 function sellerShopIdFromHash(hash: string): number | null {
     const match = /^#shop\/(\d+)$/.exec(hash);
     return match ? Number(match[1]) : null;
@@ -149,64 +176,12 @@ function chatDetailsFromHash(hash: string): { conversationId: number | null; ord
     };
 }
 
-function ListingPurchaseActions({ listingId, availableQuantity, onAddToCart, onBuyNow, onError }: {
-    listingId: number;
-    availableQuantity: number;
-    onAddToCart: (listingId: number, quantity: number) => Promise<boolean>;
-    onBuyNow: (listingId: number, quantity: number) => Promise<string | null>;
-    onError: (message: string) => void;
-}) {
-    const [remainingQuantity, setRemainingQuantity] = React.useState(availableQuantity);
-    const [busy, setBusy] = React.useState<'cart' | 'buy' | null>(null);
-    const [message, setMessage] = React.useState('');
-
-    async function addToCart() {
-        setBusy('cart');
-        setMessage('');
-        try {
-            if (await onAddToCart(listingId, 1)) setMessage('Added to cart.');
-        } catch (requestError: any) {
-            const errorMessage = requestError.userMessage ?? requestError.response?.data?.message ?? 'The livestock listing could not be added to your cart.';
-            setMessage(errorMessage);
-            onError(errorMessage);
-        } finally {
-            setBusy(null);
-        }
-    }
-
-    async function buyNow() {
-        setBusy('buy');
-        setMessage('');
-        try {
-            const result = await onBuyNow(listingId, 0);
-            if (result) {
-                setMessage(result);
-                setRemainingQuantity((quantity) => Math.max(0, quantity - 1));
-            }
-        } catch (requestError: any) {
-            const errorMessage = requestError.userMessage ?? requestError.response?.data?.message ?? 'The order could not be placed.';
-            setMessage(errorMessage);
-            onError(errorMessage);
-        } finally {
-            setBusy(null);
-        }
-    }
-
-    return <>
-        <div className="listing-purchase-actions">
-            <button className="listing-add-button" type="button" disabled={busy !== null || remainingQuantity < 1} onClick={addToCart}>{busy === 'cart' ? 'Adding...' : 'Add to cart'}</button>
-            <button className="listing-buy-button" type="button" disabled={busy !== null || remainingQuantity < 1} onClick={buyNow}>{busy === 'buy' ? 'Opening checkout...' : 'Buy now'}</button>
-        </div>
-        {message && <p className="listing-purchase-message" role="status">{message}</p>}
-    </>;
-}
-
 function MarketplaceShowcaseCard({ kind, listings, fallbackImage, emptyMessage, onOpenListing, onViewAll }: {
     kind: 'new' | 'promotion';
     listings: Listing[];
     fallbackImage: { url: string; alt: string };
     emptyMessage?: string;
-    onOpenListing: (listingId: number) => void;
+    onOpenListing: (listingId: number, listings: Listing[]) => void;
     onViewAll: (event: React.MouseEvent<HTMLAnchorElement>) => void;
 }) {
     const [activeIndex, setActiveIndex] = React.useState(0);
@@ -267,7 +242,7 @@ function MarketplaceShowcaseCard({ kind, listings, fallbackImage, emptyMessage, 
                     <button type="button" aria-label={`Next ${title.toLowerCase()}`} onClick={() => moveSlide(1)}>{'>'}</button>
                 </>}
                 {activeListing
-                    ? <a href={`#listing/${activeListing.id}`} onClick={(event) => { event.preventDefault(); onOpenListing(activeListing.id); }}>View listing</a>
+                    ? <a href={`#browse-listing/${activeListing.id}`} onClick={(event) => { event.preventDefault(); onOpenListing(activeListing.id, listings); }}>View listing</a>
                     : <a href={isPromotion ? '#promotions' : '#new-products'} onClick={onViewAll}>{isPromotion ? 'Explore promotions' : 'See new listings'}</a>}
             </div>
         </div>
@@ -306,6 +281,7 @@ function RegistrationPhoneVerificationDialog({ user, code, error, message, loadi
 }
 
 function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'credentials' | 'forgot' }) {
+    const passwordPolicy = usePasswordPolicy();
     const [user, setUser] = React.useState<User | null>(null);
     const userRef = React.useRef<User | null>(null);
     const [mode, setMode] = React.useState<'login' | 'register'>('login');
@@ -363,6 +339,9 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     const [showcasePromotionsLoading, setShowcasePromotionsLoading] = React.useState(true);
     const [search, setSearch] = React.useState('');
     const [aiSearchFilters, setAiSearchFilters] = React.useState<AiListingSearchFilters | null>(null);
+    const [nearbyCoordinates, setNearbyCoordinates] = React.useState<{ latitude: number; longitude: number } | null>(null);
+    const [nearbyError, setNearbyError] = React.useState('');
+    const nearbyRequestId = React.useRef(0);
     const [aiSearchLoading, setAiSearchLoading] = React.useState(false);
     const [aiSearchResultsReady, setAiSearchResultsReady] = React.useState(false);
     const [aiSearchError, setAiSearchError] = React.useState('');
@@ -375,13 +354,39 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     const [listingLastPage, setListingLastPage] = React.useState(1);
     const [authOpen, setAuthOpen] = React.useState(initialAuthView === 'forgot');
     const [authSubmitAttempt, setAuthSubmitAttempt] = React.useState(0);
+    const authFormRef = React.useRef<HTMLFormElement>(null);
+    const authValues = { name, email, password, passwordConfirmation, phoneNumber };
+    const authValidation = useFormValidation(authValues, {
+        rules: {
+            name: (value) => mode === 'register' ? required(value, 'Name') : null,
+            email: (value) => validateEmail(value),
+            password: (value) => mode === 'register'
+                ? validatePassword(value, { minimumLength: passwordPolicy.minimumLength })
+                : required(value, 'Password'),
+            passwordConfirmation: (value, values) => mode === 'register'
+                ? validatePasswordConfirmation(value, values.password)
+                : null,
+            phoneNumber: (value) => mode === 'register' ? philippineMobileNumber(value) : null,
+        },
+        fieldNameMap: {
+            password_confirmation: 'passwordConfirmation',
+            phone_number: 'phoneNumber',
+        },
+        formRef: authFormRef,
+        dependencies: { password: ['passwordConfirmation'] },
+    });
     const [isPromotionsPage, setIsPromotionsPage] = React.useState(() => /^#promotions(?:\/|$)/.test(window.location.hash) || ['#calendar', '#events', '#special-deals'].includes(window.location.hash) || /^#calendar\/(?:event|promotion)\/\d+$/.test(window.location.hash));
     const [promotionsTab, setPromotionsTab] = React.useState<PromotionsTab>(() => promotionsTabFromHash(window.location.hash));
     const [buyerTab, setBuyerTab] = React.useState<BuyerTab>(() => buyerTabFromHash(window.location.hash));
-    const [buyerProfileInitialSection, setBuyerProfileInitialSection] = React.useState<'profile' | 'settings' | 'notification-settings'>('profile');
+    const [buyerProfileInitialSection, setBuyerProfileInitialSection] = React.useState<'profile' | 'addresses' | 'settings' | 'notification-settings'>('profile');
     const [buyerUnreadNotificationCount, setBuyerUnreadNotificationCount] = React.useState(0);
     const [buyerUnreadChatCount, setBuyerUnreadChatCount] = React.useState(0);
     const [productListingId, setProductListingId] = React.useState<number | null>(() => listingIdFromHash(window.location.hash));
+    const [productBrowseListingId, setProductBrowseListingId] = React.useState<number | null>(() => browseListingIdFromHash(window.location.hash));
+    const [browseContext, setBrowseContext] = React.useState<ListingBrowseContext>({ kind: 'marketplace' });
+    const browseOriginRef = React.useRef<{ hash: string; scrollY: number } | null>(null);
+    const browseReturnScrollRef = React.useRef<number | null>(null);
+    const routeHashRef = React.useRef(window.location.hash);
     const [sellerShopId, setSellerShopId] = React.useState<number | null>(() => sellerShopIdFromHash(window.location.hash));
     const [orderDetailsId, setOrderDetailsId] = React.useState<number | null>(() => orderIdFromHash(window.location.hash));
     const [chatDetails, setChatDetails] = React.useState(() => chatDetailsFromHash(window.location.hash));
@@ -473,14 +478,27 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     React.useEffect(() => {
         function syncPageFromHash() {
             const hash = window.location.hash;
+            const previousHash = routeHashRef.current;
+            const browseId = browseListingIdFromHash(hash);
+            if (browseListingIdFromHash(previousHash) !== null && browseId === null && listingIdFromHash(hash) === null && browseOriginRef.current) {
+                const originScrollY = browseOriginRef.current.scrollY;
+                browseOriginRef.current = null;
+                window.requestAnimationFrame(() => window.scrollTo({ top: originScrollY, behavior: 'auto' }));
+            } else if (listingIdFromHash(previousHash) !== null && browseId !== null && browseReturnScrollRef.current !== null) {
+                const browseScrollY = browseReturnScrollRef.current;
+                browseReturnScrollRef.current = null;
+                window.requestAnimationFrame(() => window.scrollTo({ top: browseScrollY, behavior: 'auto' }));
+            }
+            routeHashRef.current = hash;
             setIsPromotionsPage(/^#promotions(?:\/|$)/.test(hash) || ['#calendar', '#events', '#special-deals'].includes(hash) || /^#calendar\/(?:event|promotion)\/\d+$/.test(hash));
             setPromotionsTab(promotionsTabFromHash(hash));
-            setBuyerTab(buyerTabFromHash(window.location.hash));
-            setProductListingId(listingIdFromHash(window.location.hash));
-            setSellerShopId(sellerShopIdFromHash(window.location.hash));
-            setOrderDetailsId(orderIdFromHash(window.location.hash));
-            setChatDetails(chatDetailsFromHash(window.location.hash));
-            setMarketplaceView(marketplaceViewFromHash(window.location.hash));
+            setBuyerTab(buyerTabFromHash(hash));
+            setProductListingId(listingIdFromHash(hash));
+            setProductBrowseListingId(browseId);
+            setSellerShopId(sellerShopIdFromHash(hash));
+            setOrderDetailsId(orderIdFromHash(hash));
+            setChatDetails(chatDetailsFromHash(hash));
+            setMarketplaceView(marketplaceViewFromHash(hash));
         }
 
         window.addEventListener('hashchange', syncPageFromHash);
@@ -612,7 +630,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
 
     React.useEffect(() => {
         let active = true;
-        if (isPromotionsPage) {
+        if (isPromotionsPage || (productBrowseListingId !== null && browseContext.kind === 'fixed')) {
             setMarketplaceLoading(false);
             setMarketplaceLoadingMore(false);
             setAiSearchResultsReady(false);
@@ -628,24 +646,36 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             setMarketplaceError('');
             let resultsLoaded = false;
             const searchQuery = aiSearchFilters
-                ? [search.trim(), aiSearchFilters.keywords?.trim()].filter(Boolean).join(' ').slice(0, 120)
-                : search;
-            api.get<{ data: Listing[]; last_page: number; total: number }>('/api/listings', {
-                params: {
-                    q: searchQuery || undefined,
-                    category_id: (aiSearchFilters?.category_id ?? categoryId) || undefined,
-                    sex: aiSearchFilters?.sex || undefined,
-                    min_age_months: aiSearchFilters?.min_age_months ?? undefined,
-                    max_age_months: aiSearchFilters?.max_age_months ?? undefined,
-                    min_price: aiSearchFilters?.min_price ?? undefined,
-                    max_price: aiSearchFilters?.max_price ?? undefined,
-                    pricing_type: aiSearchFilters?.pricing_type || undefined,
-                    page: listingPage,
-                    per_page: 20,
-                    sort: aiSearchFilters?.sort ?? (marketplaceView === 'top' ? 'popular' : 'newest'),
-                    promotions: marketplaceView === 'promotions' ? 1 : undefined,
-                },
-            }).then((response) => {
+                ? aiSearchFilters.keywords?.trim() ?? ''
+                : search.replace(/\bnear\s+me\b/gi, ' ').replace(/\s+/g, ' ').trim();
+            const listingParams = {
+                q: searchQuery || undefined,
+                category_id: (aiSearchFilters?.category_id ?? categoryId) || undefined,
+                sex: aiSearchFilters?.sex || undefined,
+                min_age_months: aiSearchFilters?.min_age_months ?? undefined,
+                max_age_months: aiSearchFilters?.max_age_months ?? undefined,
+                min_price: aiSearchFilters?.min_price ?? undefined,
+                max_price: aiSearchFilters?.max_price ?? undefined,
+                min_estimated_weight_kg: aiSearchFilters?.min_estimated_weight_kg ?? undefined,
+                max_estimated_weight_kg: aiSearchFilters?.max_estimated_weight_kg ?? undefined,
+                min_quantity: aiSearchFilters?.min_quantity ?? undefined,
+                max_quantity: aiSearchFilters?.max_quantity ?? undefined,
+                quantity_unit: aiSearchFilters?.quantity_unit ?? undefined,
+                quantity_intent: aiSearchFilters?.quantity_intent ?? undefined,
+                pricing_type: aiSearchFilters?.pricing_type || undefined,
+                page: listingPage,
+                per_page: 20,
+                sort: aiSearchFilters?.sort ?? (marketplaceView === 'top' ? 'popular' : 'newest'),
+                promotions: marketplaceView === 'promotions' ? 1 : undefined,
+            };
+            const listingRequest = nearbyCoordinates
+                ? api.post<{ data: Listing[]; last_page: number; total: number }>('/api/listings/nearby', {
+                    ...listingParams,
+                    near_lat: nearbyCoordinates.latitude,
+                    near_lng: nearbyCoordinates.longitude,
+                })
+                : api.get<{ data: Listing[]; last_page: number; total: number }>('/api/listings', { params: listingParams });
+            listingRequest.then((response) => {
                 if (!active) return;
                 setListings((current) => {
                     if (listingPage === 1) return response.data.data;
@@ -661,7 +691,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 if (!active) return;
                 if (listingPage === 1) setMarketplaceLoading(false);
                 else setMarketplaceLoadingMore(false);
-                setAiSearchResultsReady(Boolean(aiSearchFilters) && resultsLoaded);
+                setAiSearchResultsReady(Boolean(aiSearchFilters || nearbyCoordinates) && resultsLoaded);
             });
         }, search ? 200 : 0);
 
@@ -669,7 +699,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             active = false;
             window.clearTimeout(timer);
         };
-    }, [aiSearchFilters, categoryId, isPromotionsPage, listingPage, marketplaceRetry, marketplaceView, search]);
+    }, [aiSearchFilters, browseContext.kind, categoryId, isPromotionsPage, listingPage, marketplaceRetry, marketplaceView, nearbyCoordinates, productBrowseListingId, search]);
 
     React.useEffect(() => {
         if (categories.length && !categoryId) {
@@ -682,40 +712,70 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         const query = search.trim();
         if (query.length < 3 || aiSearchLoading) return;
 
+        const requestId = ++nearbyRequestId.current;
+        const nearMeRequested = /\bnear\s+me\b/i.test(query);
+        const interpretedQuery = query.replace(/\bnear\s+me\b/gi, ' ').replace(/\s+/g, ' ').trim();
         setAiSearchLoading(true);
         setAiSearchResultsReady(false);
         setAiSearchError('');
+        setNearbyError('');
+        let coordinates: { latitude: number; longitude: number } | null = null;
+        let locationError = '';
+        let interpretedFilters: AiListingSearchFilters | null = null;
+        let searchError = '';
         try {
-            const response = await api.post<{ filters: AiListingSearchFilters }>('/api/listings/ai-search', { query });
-            setAiSearchFilters(response.data.filters);
-            setCategoryId(response.data.filters.category_id ? String(response.data.filters.category_id) : '');
-            setListingPage(1);
-        } catch (requestError: any) {
-            const status = requestError.response?.status;
-            const responseMessage = requestError.response?.data?.message;
-            const fallbackMessage = status === 429
-                ? 'AI search is busy right now. Showing regular matches from your search words instead.'
-                : status >= 500
-                    ? 'AI search is temporarily unavailable. Showing regular matches from your search words instead.'
-                    : requestError.response
-                        ? "AI search couldn't process this request. Showing regular matches from your search words instead."
-                        : 'Could not connect to AI search. Showing regular matches from your search words instead.';
-            setAiSearchError(typeof responseMessage === 'string' && responseMessage.trim()
-                ? responseMessage
-                : fallbackMessage);
-            setAiSearchFilters(null);
-            setCategoryId('');
-            setAiSearchResultsReady(false);
+            if (nearMeRequested) {
+                try {
+                    coordinates = await requestBuyerCoordinates(
+                        typeof navigator !== 'undefined' ? navigator.geolocation : undefined,
+                    );
+                } catch (requestError) {
+                    locationError = requestError instanceof Error
+                        ? requestError.message
+                        : 'Your location could not be determined. Search by barangay or municipality instead.';
+                }
+            }
+
+            if (interpretedQuery.length >= 3) {
+                try {
+                    const response = await api.post<{ filters: AiListingSearchFilters }>('/api/listings/ai-search', { query: interpretedQuery });
+                    interpretedFilters = response.data.filters;
+                } catch (requestError: any) {
+                    const status = requestError.response?.status;
+                    const responseMessage = requestError.response?.data?.message;
+                    const fallbackMessage = status === 429
+                        ? 'AI search is busy right now. Showing regular matches from your search words instead.'
+                        : status >= 500
+                            ? 'AI search is temporarily unavailable. Showing regular matches from your search words instead.'
+                            : requestError.response
+                                ? "AI search couldn't process this request. Showing regular matches from your search words instead."
+                                : 'Could not connect to AI search. Showing regular matches from your search words instead.';
+                    searchError = typeof responseMessage === 'string' && responseMessage.trim()
+                        ? responseMessage
+                        : fallbackMessage;
+                }
+            }
+
+            if (requestId !== nearbyRequestId.current) return;
+            setAiSearchFilters(interpretedFilters);
+            setCategoryId(interpretedFilters?.category_id ? String(interpretedFilters.category_id) : '');
+            setNearbyCoordinates(coordinates);
+            setNearbyError(locationError);
+            setAiSearchError(searchError);
             setListingPage(1);
         } finally {
-            setAiSearchLoading(false);
+            if (requestId === nearbyRequestId.current) setAiSearchLoading(false);
         }
     }
 
     function clearMarketplaceSearch() {
+        nearbyRequestId.current += 1;
+        setAiSearchLoading(false);
         setSearch('');
         setCategoryId('');
         setAiSearchFilters(null);
+        setNearbyCoordinates(null);
+        setNearbyError('');
         setAiSearchResultsReady(false);
         setAiSearchError('');
         setListingPage(1);
@@ -727,6 +787,15 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         setAiSearchResultsReady(false);
         setCategoryId(nextCategoryId);
         setAiSearchError('');
+        setListingPage(1);
+    }
+
+    function updateAiSearchFilter<K extends keyof AiListingSearchFilters>(
+        key: K,
+        value: AiListingSearchFilters[K],
+    ) {
+        setAiSearchFilters((current) => current ? { ...current, [key]: value } : current);
+        setAiSearchResultsReady(false);
         setListingPage(1);
     }
 
@@ -745,6 +814,12 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                     : aiSearchFilters.max_price !== null
                         ? `up to ${pesoPrice.format(aiSearchFilters.max_price)}`
                 : null,
+            aiSearchFilters.min_estimated_weight_kg !== null
+                ? `${aiSearchFilters.min_estimated_weight_kg}–${aiSearchFilters.max_estimated_weight_kg ?? 'any'} kg estimated weight per animal`
+                : null,
+            aiSearchFilters.min_quantity !== null
+                ? `${aiSearchFilters.quantity_intent === 'ORDER' ? 'requested' : 'available'} ${aiSearchFilters.min_quantity}–${aiSearchFilters.max_quantity ?? 'any'} ${aiSearchFilters.quantity_unit === 'HEAD' ? 'head' : 'kg'}`
+                : null,
             aiSearchFilters.pricing_type === 'PER_HEAD' ? 'priced per head' : aiSearchFilters.pricing_type === 'PER_KILO' ? 'priced per kilo' : null,
         ].filter(Boolean).join(' · ') || 'all available livestock'
         : '';
@@ -753,21 +828,14 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         event.preventDefault();
         setError(null);
         setAuthSubmitAttempt((attempt) => attempt + 1);
+        const validation = authValidation.validateForm();
+        if (!validation.isValid) return;
+
         if (mode === 'register' && role === 'SELLER' && !sellerRegistrationVerificationToken) {
             setSellerRegistrationPhoneError('Verify your phone number before creating a seller account.');
             return;
         }
-        const normalizedPhoneNumber = phoneNumber.replace(/[\s().-]/g, '');
-        const validationError = validateEmail(email) ?? validatePassword(password) ?? (mode === 'register'
-            ? required(name, 'Name')
-                ?? (!/^(09\d{9}|\+639\d{9})$/.test(normalizedPhoneNumber) ? 'Enter a valid Philippine mobile number (09XXXXXXXXX or +639XXXXXXXXX).' : null)
-                ?? (password !== passwordConfirmation ? 'Passwords do not match.' : null)
-            : null);
-        if (validationError) {
-            setError(validationError);
-            showError(validationError);
-            return;
-        }
+        const submittedValues = { ...authValues };
         setLoading(true);
 
         try {
@@ -822,14 +890,41 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 setSellerRegistrationVerificationToken('');
                 setSellerRegistrationPhoneError(errorMessage);
             }
-            reportError(errorMessage);
+            const appliedErrors = authValidation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                submittedValues,
+                errorMessage,
+            );
+            if (appliedErrors.mappedFields.length > 0) {
+                setError(null);
+            } else {
+                setError(appliedErrors.formMessage ?? errorMessage);
+                reportError(appliedErrors.formMessage ?? errorMessage);
+            }
         } finally {
             setLoading(false);
         }
     }
 
+    function changeAuthMode(nextMode: 'login' | 'register') {
+        setMode(nextMode);
+        setAuthView('credentials');
+        setAuthSubmitAttempt(0);
+        setError(null);
+        authValidation.resetValidation();
+    }
+
+    function changeAuthView(nextView: 'credentials' | 'forgot') {
+        setAuthView(nextView);
+        setAuthSubmitAttempt(0);
+        setError(null);
+        authValidation.resetValidation();
+    }
+
     function updateSellerRegistrationPhoneNumber(value: string) {
+        authValidation.markFieldChanged('phoneNumber');
         setPhoneNumber(value);
+        setError(null);
         setSellerRegistrationCode('');
         setSellerRegistrationCodeSent(false);
         setSellerRegistrationVerificationToken('');
@@ -967,6 +1062,8 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         setPromotionsTab('all');
         setBuyerTab('home');
         setProductListingId(null);
+        setProductBrowseListingId(null);
+        setBrowseContext({ kind: 'marketplace' });
         setSellerShopId(null);
         setOrderDetailsId(null);
         setMarketplaceView(view);
@@ -977,6 +1074,9 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             promotions: '#promotions',
         }[view];
         window.history.pushState({}, '', route);
+        routeHashRef.current = route;
+        browseOriginRef.current = null;
+        browseReturnScrollRef.current = null;
         if (view === 'promotions') {
             setBuyerTab(user?.role === 'BUYER' ? 'promotions' : 'home');
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1001,7 +1101,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         window.requestAnimationFrame(() => document.querySelector('.category-nav')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     }
 
-    function navigateBuyerTab(tab: BuyerTab, profileSection: 'profile' | 'settings' | 'notification-settings' = 'profile') {
+    function navigateBuyerTab(tab: BuyerTab, profileSection: 'profile' | 'addresses' | 'settings' | 'notification-settings' = 'profile') {
         if (tab === 'promotions') {
             navigatePromotions('all');
             return;
@@ -1009,36 +1109,56 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         setBuyerProfileInitialSection(tab === 'profile' ? profileSection : 'profile');
         setBuyerTab(tab);
         setProductListingId(null);
+        setProductBrowseListingId(null);
         setSellerShopId(null);
         setOrderDetailsId(null);
         setChatDetails({ conversationId: null, orderId: null });
         setIsPromotionsPage(false);
-        window.history.pushState({}, '', `#${tab === 'home' ? 'marketplace' : tab}`);
+        const route = `#${tab === 'home' ? 'marketplace' : tab}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+
+    const marketplaceDelivery = useListingDeliveryEstimates({
+        listingIds: listings.map((listing) => listing.id),
+        enabled: user?.role === 'BUYER'
+            && buyerTab === 'home'
+            && productListingId === null
+            && productBrowseListingId === null
+            && sellerShopId === null
+            && orderDetailsId === null
+            && !isPromotionsPage,
+    });
 
     function navigateCalendarEvent(eventId: number) {
         setBuyerTab('promotions');
         setProductListingId(null);
+        setProductBrowseListingId(null);
         setSellerShopId(null);
         setOrderDetailsId(null);
         setIsPromotionsPage(true);
         setPromotionsTab('events');
         setMarketplaceView('promotions');
-        window.history.pushState({}, '', `#calendar/event/${eventId}`);
+        const route = `#calendar/event/${eventId}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function navigatePromotionDetail(promotionId: number) {
         setBuyerTab('promotions');
         setProductListingId(null);
+        setProductBrowseListingId(null);
         setSellerShopId(null);
         setOrderDetailsId(null);
         setChatDetails({ conversationId: null, orderId: null });
         setIsPromotionsPage(true);
         setPromotionsTab('all');
         setMarketplaceView('promotions');
-        window.history.pushState({}, '', `#promotions/all/promotion/${promotionId}`);
+        const route = `#promotions/all/promotion/${promotionId}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -1047,41 +1167,112 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         setPromotionsTab(tab);
         setMarketplaceView('promotions');
         setProductListingId(null);
+        setProductBrowseListingId(null);
         setSellerShopId(null);
         setOrderDetailsId(null);
         setBuyerTab(user?.role === 'BUYER' ? 'promotions' : 'home');
-        window.history.pushState({}, '', tab === 'all' ? '#promotions' : `#promotions/${tab}`);
+        const route = tab === 'all' ? '#promotions' : `#promotions/${tab}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function navigateBuyerChat(conversationId: number) {
         setBuyerTab('chats');
         setProductListingId(null);
+        setProductBrowseListingId(null);
         setSellerShopId(null);
         setOrderDetailsId(null);
         setChatDetails({ conversationId, orderId: null });
         setIsPromotionsPage(false);
-        window.history.pushState({}, '', `#chats/${conversationId}`);
+        const route = `#chats/${conversationId}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function navigateListingDetails(listingId: number) {
+        if (productBrowseListingId !== null) browseReturnScrollRef.current = window.scrollY;
+        else browseReturnScrollRef.current = null;
         setProductListingId(listingId);
+        setProductBrowseListingId(null);
         setSellerShopId(null);
         setOrderDetailsId(null);
         setIsPromotionsPage(false);
         setBuyerTab('home');
-        window.history.pushState({}, '', `#listing/${listingId}`);
+        const route = `#listing/${listingId}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function navigateListingBrowse(listingId: number, context: ListingBrowseContext = { kind: 'marketplace' }) {
+        if (productBrowseListingId === null) browseOriginRef.current = { hash: window.location.hash || '#marketplace', scrollY: window.scrollY };
+        browseReturnScrollRef.current = null;
+        setBrowseContext(context);
+        setProductBrowseListingId(listingId);
+        setProductListingId(null);
+        setSellerShopId(null);
+        setOrderDetailsId(null);
+        setIsPromotionsPage(false);
+        setBuyerTab('home');
+        setChatDetails({ conversationId: null, orderId: null });
+        const route = `#browse-listing/${listingId}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
+        window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    function navigateMarketplaceListing(listingId: number) {
+        navigateListingBrowse(listingId, { kind: 'marketplace' });
+    }
+
+    function navigateContextListing(listingId: number, contextListings?: Listing[]) {
+        navigateListingBrowse(listingId, contextListings
+            ? { kind: 'fixed', listings: contextListings }
+            : { kind: 'marketplace' });
+    }
+
+    function leaveProductBrowse() {
+        if (browseOriginRef.current) {
+            window.history.back();
+            return;
+        }
+        navigateMarketplace('all');
+    }
+
+    function backFromProductDetails() {
+        if (browseReturnScrollRef.current !== null) {
+            window.history.back();
+            return;
+        }
+        navigateMarketplace('all');
+    }
+
+    function startListingChat(listing: Listing) {
+        try {
+            window.sessionStorage.setItem('farmgate.chat_listing_context', JSON.stringify({
+                listing_id: listing.id,
+                recipient_id: listing.seller.id,
+            }));
+        } catch {
+            reportError('The seller chat could not be opened in this browser.');
+            return;
+        }
+        navigateBuyerTab('chats');
+        if (user?.role !== 'BUYER') setAuthOpen(true);
     }
 
     function navigateSellerShop(sellerId: number) {
         setSellerShopId(sellerId);
         setProductListingId(null);
+        setProductBrowseListingId(null);
         setOrderDetailsId(null);
         setIsPromotionsPage(false);
         setBuyerTab('home');
-        window.history.pushState({}, '', `#shop/${sellerId}`);
+        const route = `#shop/${sellerId}`;
+        window.history.pushState({}, '', route);
+        routeHashRef.current = route;
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -1180,12 +1371,13 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
 
     const isMarketplaceHome = !isPromotionsPage
         && productListingId === null
+        && productBrowseListingId === null
         && sellerShopId === null
         && orderDetailsId === null
         && (user?.role !== 'BUYER' || buyerTab === 'home');
     const isPublicLanding = !user && isMarketplaceHome && buyerTab !== 'chats';
     const installPrompt = useInstallFarmgatePrompt(isPublicLanding);
-    const showMobileMarketplaceNavigation = user?.role === 'BUYER' || !user;
+    const showMobileMarketplaceNavigation = (user?.role === 'BUYER' || !user) && productBrowseListingId === null;
     if (window.location.pathname === '/rider/register') {
         return <RiderRegistrationPage initialUser={user ?? undefined} onError={reportError} onLogout={logout} />;
     }
@@ -1217,7 +1409,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     }
 
     return (
-        <main className={`app-shell${user?.role === 'BUYER' ? ' buyer-app-shell' : ''}${isMarketplaceHome || productListingId !== null || isPromotionsPage ? ' marketplace-app-shell' : ''}${showMobileMarketplaceNavigation ? ' has-mobile-marketplace-nav' : ''}`}>
+        <main className={`app-shell${user?.role === 'BUYER' ? ' buyer-app-shell' : ''}${isMarketplaceHome || productListingId !== null || productBrowseListingId !== null || isPromotionsPage ? ' marketplace-app-shell' : ''}${productBrowseListingId !== null ? ' product-browse-active' : ''}${showMobileMarketplaceNavigation ? ' has-mobile-marketplace-nav' : ''}`}>
             <header className="site-header">
                 <a className="brand" href="/" aria-label="Farmgate home"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><path d="M25.8 4.7C14 4.8 6.4 9.2 5.1 17.1c-.8 4.6 2 8.6 6.4 9.1C21 27.3 27.8 17.7 25.8 4.7Z" fill="currentColor"/><path d="M8 24c4.2-5.3 8.8-9.2 14.2-12.1" stroke="#f5f3ec" strokeWidth="1.5" strokeLinecap="round"/></svg><span className="brand-wordmark">FARM<span>GATE</span></span></a>
                 <div className="header-actions">
@@ -1258,9 +1450,36 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 onDismiss={installPrompt.dismiss}
             />}
             {user?.role === 'BUYER' && <BuyerCart open={cartOpen} onClose={() => setCartOpen(false)} onCheckout={() => { setCheckoutBuyNow(null); setCartOpen(false); setCheckoutOpen(true); }} onCartCountChange={setCartCount} onError={reportError} />}
-            {checkoutOpen && user?.role === 'BUYER' && <CheckoutPage user={user} buyNow={checkoutBuyNow} onCancel={() => setCheckoutOpen(false)} onComplete={(_orderId, fromCart) => { if (fromCart) setCartCount(0); setCheckoutOpen(false); setCheckoutBuyNow(null); }} onError={reportError} />}
+            {checkoutOpen && user?.role === 'BUYER' && <CheckoutPage user={user} buyNow={checkoutBuyNow} onCancel={() => setCheckoutOpen(false)} onManageAddresses={() => { setCheckoutOpen(false); navigateBuyerTab('profile', 'addresses'); }} onComplete={(_orderId, fromCart) => { if (fromCart) setCartCount(0); setCheckoutOpen(false); setCheckoutBuyNow(null); }} onError={reportError} />}
             <>
-            {orderDetailsId !== null && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading order details...</p></section>}><OrderDetailsPage orderId={orderDetailsId} user={user} onBack={navigateOrderList} onChatWithSeller={(sellerId) => void startOrderChat(sellerId, orderDetailsId)} onOpenSeller={navigateSellerShop} onError={reportError} /></React.Suspense> : productListingId !== null ? <ListingDetails listingId={productListingId} canPurchase={user?.role === 'BUYER'} canReport={user?.role === 'BUYER'} onBack={() => navigateMarketplace('all')} onOpenListing={navigateListingDetails} onOpenSeller={navigateSellerShop} onAddToCart={addListingToCart} onBuyNow={buyListingNow} onError={reportError} /> : sellerShopId !== null ? <SellerShopPage sellerId={sellerShopId} onOpenListing={navigateListingDetails} onMessageSeller={(sellerId) => void messageSellerFromShop(sellerId)} onBack={() => navigateMarketplace('all')} onError={reportError} /> : user?.role === 'BUYER' && buyerTab === 'chats' ? <AIChatPage role="BUYER" initialConversationId={chatDetails.conversationId ?? undefined} orderId={chatDetails.orderId ?? undefined} onUnreadMessagesRead={refreshBuyerNavigationCounts} onOpenOrder={navigateOrderDetails} /> : !user && buyerTab === 'chats' ? <GuestAIChatPage onBack={() => navigateMarketplace('all')} /> : user?.role === 'BUYER' && buyerTab === 'notifications' ? <NotificationsPage onOpenOrder={navigateOrderDetails} onOpenConversation={navigateBuyerChat} onOpenEvent={navigateCalendarEvent} onOpenPromotion={navigatePromotionDetail} onNotificationsRead={clearBuyerNotificationBadge} onOpenSettings={() => navigateBuyerTab('profile', 'notification-settings')} /> : buyerTab === 'profile' && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading your account...</p></section>}><BuyerProfile user={user} onUserUpdated={setUser} onLogout={logout} onNavigateHome={() => navigateBuyerTab('home')} onOpenOrder={navigateOrderDetails} initialSection={buyerProfileInitialSection} /></React.Suspense> : isPromotionsPage ? <PromotionsPage initialTab={promotionsTab} onTabChange={navigatePromotions} onOpenListing={navigateListingDetails} onOpenSeller={navigateSellerShop} showCalendar={user?.role === 'BUYER'} /> : <>
+            {orderDetailsId !== null && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading order details...</p></section>}><OrderDetailsPage orderId={orderDetailsId} user={user} onBack={navigateOrderList} onChatWithSeller={(sellerId) => void startOrderChat(sellerId, orderDetailsId)} onOpenSeller={navigateSellerShop} onError={reportError} /></React.Suspense> : productListingId !== null ? <ListingDetails listingId={productListingId} canPurchase={user?.role === 'BUYER'} canReport={user?.role === 'BUYER'} onBack={backFromProductDetails} onOpenListing={(id, relatedListings) => navigateContextListing(id, relatedListings)} onOpenSeller={navigateSellerShop} onAddToCart={addListingToCart} onBuyNow={buyListingNow} onError={reportError} /> : productBrowseListingId !== null ? <ProductBrowsePage
+                listingId={productBrowseListingId}
+                listings={browseContext.kind === 'fixed' ? browseContext.listings : listings}
+                isMarketplaceContext={browseContext.kind === 'marketplace'}
+                canPurchase={user?.role === 'BUYER'}
+                cartCount={cartCount}
+                unreadChatCount={buyerUnreadChatCount}
+                unreadNotificationCount={buyerUnreadNotificationCount}
+                activeTab={buyerTab}
+                hasMore={browseContext.kind === 'marketplace' && listingPage < listingLastPage}
+                loadingMore={marketplaceLoadingMore || marketplaceLoading}
+                marketplaceLoading={marketplaceLoading}
+                onBack={leaveProductBrowse}
+                onOpenDetails={navigateListingDetails}
+                onOpenSeller={navigateSellerShop}
+                onOpenCart={() => user?.role === 'BUYER' ? setCartOpen(true) : setAuthOpen(true)}
+                onOpenNotifications={() => navigateBuyerTab('notifications')}
+                onNavigateTab={navigateBuyerTab}
+                onNavigateMarketplaceView={navigateMarketplace}
+                onSignIn={() => setAuthOpen(true)}
+                onChat={startListingChat}
+                onLoadMore={() => setListingPage((page) => page + 1)}
+                onAddToCart={addListingToCart}
+                onBuyNow={buyListingNow}
+                onRequireLogin={() => setAuthOpen(true)}
+                onManageAddresses={() => navigateBuyerTab('profile', 'addresses')}
+                onError={reportError}
+            /> : sellerShopId !== null ? <SellerShopPage sellerId={sellerShopId} onOpenListing={(id, shopListings) => navigateContextListing(id, shopListings)} onMessageSeller={(sellerId) => void messageSellerFromShop(sellerId)} onBack={() => navigateMarketplace('all')} onError={reportError} canEstimateDelivery={user?.role === 'BUYER'} onManageAddresses={() => navigateBuyerTab('profile', 'addresses')} /> : user?.role === 'BUYER' && buyerTab === 'chats' ? <AIChatPage role="BUYER" initialConversationId={chatDetails.conversationId ?? undefined} orderId={chatDetails.orderId ?? undefined} onUnreadMessagesRead={refreshBuyerNavigationCounts} onOpenOrder={navigateOrderDetails} /> : !user && buyerTab === 'chats' ? <GuestAIChatPage onBack={() => navigateMarketplace('all')} /> : user?.role === 'BUYER' && buyerTab === 'notifications' ? <NotificationsPage onOpenOrder={navigateOrderDetails} onOpenConversation={navigateBuyerChat} onOpenEvent={navigateCalendarEvent} onOpenPromotion={navigatePromotionDetail} onNotificationsRead={clearBuyerNotificationBadge} onOpenSettings={() => navigateBuyerTab('profile', 'notification-settings')} /> : buyerTab === 'profile' && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading your account...</p></section>}><BuyerProfile user={user} onUserUpdated={setUser} onLogout={logout} onNavigateHome={() => navigateBuyerTab('home')} onOpenOrder={navigateOrderDetails} initialSection={buyerProfileInitialSection} /></React.Suspense> : isPromotionsPage ? <PromotionsPage initialTab={promotionsTab} onTabChange={navigatePromotions} onOpenListing={(id) => navigateListingBrowse(id, { kind: 'fixed', listings: [] })} onOpenSeller={navigateSellerShop} showCalendar={user?.role === 'BUYER'} canEstimateDelivery={user?.role === 'BUYER'} onManageAddresses={() => navigateBuyerTab('profile', 'addresses')} /> : <>
             <div className="marketplace-top">
                 <section className="promo-market-grid" aria-label="FarmGate promotions" data-mobile-feature={mobileFeatureTab}>
                     <div className="promo-feature-track" ref={promoFeatureTrackRef} onPointerDown={pausePromoAutoScroll} onPointerEnter={pausePromoAutoScroll} onFocusCapture={pausePromoAutoScroll} onScroll={syncMobileFeature}>
@@ -1274,7 +1493,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                                 listings={listings}
                                 fallbackImage={newListingsPhoto}
                                 emptyMessage={marketplaceLoading ? 'Loading the newest livestock' : 'Explore the latest livestock'}
-                                onOpenListing={navigateListingDetails}
+                                onOpenListing={(id, contextListings) => navigateContextListing(id, contextListings)}
                                 onViewAll={(event) => openMarketplaceView(event, 'newest')}
                             />
                             <MarketplaceShowcaseCard
@@ -1282,7 +1501,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                                 listings={showcasePromotions}
                                 fallbackImage={mainPromoPhoto}
                                 emptyMessage={showcasePromotionsLoading ? 'Loading current offers' : showcasePromotionsError ? 'Offers temporarily unavailable' : 'No active offers right now'}
-                                onOpenListing={navigateListingDetails}
+                                onOpenListing={(id, contextListings) => navigateContextListing(id, contextListings)}
                                 onViewAll={(event) => {
                                     if (showcasePromotionsError) {
                                         event.preventDefault();
@@ -1312,7 +1531,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 <div className="marketplace-filter-toolbar">
                     <form className="marketplace-tools" role="search" aria-label="Search livestock listings" onSubmit={(event) => void runAiListingSearch(event)}>
                         <div className="marketplace-search-box">
-                            <label className="search-field"><span className="sr-only">Search livestock</span><input type="search" value={search} onChange={(event) => { setSearch(event.target.value); if (aiSearchFilters) setCategoryId(''); setAiSearchFilters(null); setAiSearchResultsReady(false); setAiSearchError(''); setListingPage(1); }} placeholder="Search by animal, breed, or description" /></label>
+                            <label className="search-field"><span className="sr-only">Search livestock</span><input type="search" value={search} onChange={(event) => { nearbyRequestId.current += 1; setAiSearchLoading(false); setSearch(event.target.value); if (aiSearchFilters) setCategoryId(''); setAiSearchFilters(null); setAiSearchResultsReady(false); setAiSearchError(''); setNearbyError(''); setListingPage(1); }} placeholder="Search by animal, breed, details, or try “goat near me”" /></label>
                             <button className={`marketplace-ai-search-button${aiSearchLoading ? ' is-loading' : ''}`} type="submit" aria-label={aiSearchLoading ? 'Searching livestock with AI' : 'Search livestock with AI'} title={aiSearchLoading ? 'Searching livestock with AI' : 'Search livestock with AI'} aria-busy={aiSearchLoading} disabled={aiSearchLoading || search.trim().length < 3}>
                                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 15 .7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7L19 15Z" /></svg>
                             </button>
@@ -1321,25 +1540,89 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                     <nav className="category-nav" aria-label="Livestock categories" onWheel={(event) => { if (event.deltaY !== 0) event.currentTarget.scrollLeft += event.deltaY; }}><button className={!categoryId ? 'active' : ''} type="button" onClick={() => chooseMarketplaceCategory('')}>All livestock</button>{categories.map((category) => <button className={categoryId === String(category.id) ? 'active' : ''} key={category.id} type="button" onClick={() => chooseMarketplaceCategory(String(category.id))}>{category.name}</button>)}</nav>
                 </div>
                 {aiSearchError && <p className="marketplace-ai-search-error" role="alert">{aiSearchError}</p>}
-                {aiSearchFilters && <div className="marketplace-ai-search-result" role="status" aria-live="polite">
-                    <div><strong>AI search results</strong><p>Showing livestock matching: {aiSearchDescription}</p><span>{marketplaceError ? 'Matching listings could not be loaded.' : marketplaceLoading || !aiSearchResultsReady ? 'Finding matching listings…' : `${listingTotal} ${listingTotal === 1 ? 'listing' : 'listings'} found`}</span></div>
+                {nearbyError && <p className="marketplace-ai-search-error" role="alert">{nearbyError}</p>}
+                {(aiSearchFilters || nearbyCoordinates) && <div className="marketplace-ai-search-result">
+                    <div role="status" aria-live="polite"><strong>{nearbyCoordinates ? 'Nearby livestock' : 'AI search results'}</strong><p>{nearbyCoordinates ? 'Showing livestock near your current location' : `Showing livestock matching: ${aiSearchDescription}`}</p>{aiSearchFilters?.interpretation_note && <p>{aiSearchFilters.interpretation_note}</p>}<span>{marketplaceError ? 'Matching listings could not be loaded.' : marketplaceLoading || !aiSearchResultsReady ? 'Finding matching listings…' : `${listingTotal} ${listingTotal === 1 ? 'listing' : 'listings'} found`}</span></div>
                     <button type="button" onClick={clearMarketplaceSearch}>Clear AI search</button>
+                    {aiSearchFilters && <ExpandableFilters activeFilterCount={Object.entries(aiSearchFilters).filter(([key, value]) => !['keywords', 'interpretation_note', 'sort'].includes(key) && value !== null && value !== '').length}>
+                        <fieldset className="marketplace-ai-filter-controls">
+                        <legend>Adjust search filters</legend>
+                        <label><span>Category</span><select aria-label="AI search category" value={aiSearchFilters.category_id ?? ''} onChange={(event) => {
+                            const nextCategory = event.target.value ? Number(event.target.value) : null;
+                            updateAiSearchFilter('category_id', nextCategory);
+                            setCategoryId(nextCategory ? String(nextCategory) : '');
+                        }}><option value="">All categories</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
+                        <label><span>Sex</span><select aria-label="AI search sex" value={aiSearchFilters.sex ?? ''} onChange={(event) => updateAiSearchFilter('sex', event.target.value === 'male' || event.target.value === 'female' ? event.target.value : null)}><option value="">Any</option><option value="female">Female</option><option value="male">Male</option></select></label>
+                        <label><span>Min age (months)</span><input type="number" min="0" max="600" aria-label="Minimum age in months" value={aiSearchFilters.min_age_months ?? ''} onChange={(event) => updateAiSearchFilter('min_age_months', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        <label><span>Max age (months)</span><input type="number" min="0" max="600" aria-label="Maximum age in months" value={aiSearchFilters.max_age_months ?? ''} onChange={(event) => updateAiSearchFilter('max_age_months', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        <label><span>Min price (₱)</span><input type="number" min="0" step="0.01" aria-label="Minimum price" value={aiSearchFilters.min_price ?? ''} onChange={(event) => updateAiSearchFilter('min_price', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        <label><span>Max price (₱)</span><input type="number" min="0" step="0.01" aria-label="Maximum price" value={aiSearchFilters.max_price ?? ''} onChange={(event) => updateAiSearchFilter('max_price', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        <label><span>Min estimated weight (kg/animal)</span><input type="number" min="0.01" step="0.01" aria-label="Minimum estimated animal weight in kilograms" value={aiSearchFilters.min_estimated_weight_kg ?? ''} onChange={(event) => updateAiSearchFilter('min_estimated_weight_kg', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        <label><span>Max estimated weight (kg/animal)</span><input type="number" min="0.01" step="0.01" aria-label="Maximum estimated animal weight in kilograms" value={aiSearchFilters.max_estimated_weight_kg ?? ''} onChange={(event) => updateAiSearchFilter('max_estimated_weight_kg', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        {aiSearchFilters.quantity_unit && <>
+                            <label><span>Stock unit</span><select aria-label="Stock quantity unit" value={aiSearchFilters.quantity_unit} onChange={(event) => {
+                                const unit = event.target.value === 'HEAD' || event.target.value === 'KG' ? event.target.value : null;
+                                updateAiSearchFilter('quantity_unit', unit);
+                                updateAiSearchFilter('pricing_type', unit === 'HEAD' ? 'PER_HEAD' : unit === 'KG' ? 'PER_KILO' : null);
+                            }}><option value="HEAD">Head</option><option value="KG">Kilograms</option></select></label>
+                            <label><span>Min stock</span><input type="number" min="1" step="1" aria-label="Minimum available stock quantity" value={aiSearchFilters.min_quantity ?? ''} onChange={(event) => updateAiSearchFilter('min_quantity', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                            <label><span>Max stock</span><input type="number" min="1" step="1" aria-label="Maximum available stock quantity" value={aiSearchFilters.max_quantity ?? ''} onChange={(event) => updateAiSearchFilter('max_quantity', event.target.value === '' ? null : Number(event.target.value))} /></label>
+                        </>}
+                        <label><span>Price unit</span><select aria-label="Price unit" disabled={aiSearchFilters.quantity_unit !== null} value={aiSearchFilters.pricing_type ?? ''} onChange={(event) => updateAiSearchFilter('pricing_type', event.target.value === 'PER_HEAD' || event.target.value === 'PER_KILO' ? event.target.value : null)}><option value="">Any unit</option><option value="PER_HEAD">Per head</option><option value="PER_KILO">Per kilogram</option></select></label>
+                        </fieldset>
+                    </ExpandableFilters>}
                 </div>}
                 {marketplaceError && <div className="marketplace-error" role="alert"><p>{marketplaceError}</p><button type="button" disabled={marketplaceLoading || marketplaceLoadingMore} onClick={() => setMarketplaceRetry((retry) => retry + 1)}>{marketplaceLoading || marketplaceLoadingMore ? 'Retrying...' : 'Try again'}</button></div>}
-                {marketplaceLoading ? <div className="listing-grid loading-grid">{[1, 2, 3].map((item) => <div className="listing-skeleton" key={item} />)}</div> : <div className="listing-grid" tabIndex={0} aria-label="Available livestock listings. Scroll down to browse.">{[0, 1].map((columnIndex) => <div className="listing-grid-column" key={columnIndex}>{listings.map((listing, listingIndex) => ({ listing, listingIndex })).filter(({ listingIndex }) => listingIndex % 2 === columnIndex).map(({ listing, listingIndex }) => <article className="listing-card" key={listing.id} style={{ order: listingIndex }}>
-                    <a className="listing-image-link" href={`#listing/${listing.id}`} onClick={(event) => { event.preventDefault(); navigateListingDetails(listing.id); }}><div className="listing-image-wrap">{listing.images[0] ? <img src={listing.images[0].url} alt={listing.images[0].alt_text ?? listing.name} /> : <span className="listing-image-placeholder">{listing.name.slice(0, 1)}</span>}<span className="listing-type">{listing.pricing_type === 'PER_KILO' ? 'Per kilo' : 'Per head'}</span></div></a>
-                    <div className="listing-card-body"><a className="listing-details-link" href={`#listing/${listing.id}`} onClick={(event) => { event.preventDefault(); navigateListingDetails(listing.id); }}><p className="eyebrow">{listing.category.name}</p><h3>{listing.name}</h3><p>{listing.breed ?? 'Healthy livestock'} <span className="muted-separator">/</span> {listing.quantity} {listing.pricing_type === 'PER_KILO' ? 'kg available' : 'head available'}</p>{(aiSearchFilters || search.trim()) && <div className="listing-ai-summary">
-                        <strong>Livestock details</strong>
-                        <p className="listing-ai-description">{listing.description?.trim() || 'The seller has not added a description.'}</p>
-                        <dl>{listing.sex && <div><dt>Sex</dt><dd>{listing.sex}</dd></div>}
-                            {listing.age_months != null && <div><dt>Age</dt><dd>{formatListingAge(listing.age_months)}</dd></div>}
-                            {listing.estimated_weight_kg != null && <div><dt>Estimated weight</dt><dd>{listing.estimated_weight_kg} kg per animal</dd></div>}
-                            {listing.pickup_location && <div><dt>Pickup</dt><dd>{listing.pickup_location}</dd></div>}
-                            {listing.health_information && <div><dt>Health</dt><dd>{listing.health_information}</dd></div>}
-                            {listing.vaccination_information && <div><dt>Vaccination</dt><dd>{listing.vaccination_information}</dd></div>}
-                        </dl>
-                    </div>}{listing.promotion && <span className="listing-promotion-badge">{listing.promotion.name}</span>}<div className={`listing-price${listing.promotion ? ' has-promotion' : ''}`}>{listing.promotion && <del>{pesoPrice.format(Number(listing.original_price))}</del>}<strong>{pesoPrice.format(Number(listing.current_price ?? (listing.pricing_type === 'PER_KILO' ? listing.price_per_kilo : listing.price_per_head)))} <small>/ {listing.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</small></strong>{listing.promotion && <small className="listing-savings">Save {pesoPrice.format(Number(listing.original_price) - Number(listing.current_price))} per unit</small>}</div></a><a className="listing-seller-shop-link" href={`#shop/${listing.seller.id}`} onClick={(event) => { event.preventDefault(); navigateSellerShop(listing.seller.id); }}>{listing.seller.shop_image_url ? <img src={listing.seller.shop_image_url} alt="" loading="lazy" /> : <span className="listing-seller-shop-avatar" aria-hidden="true">{(listing.seller.shop_name || listing.seller.name).slice(0, 1).toUpperCase()}</span>}<span className="listing-seller-shop-copy"><small>Farm by</small><strong>{listing.seller.shop_name || listing.seller.name}</strong>{listing.seller.is_verified && <small className="listing-seller-verified">Verified seller</small>}</span></a>{user?.role === 'BUYER' && <ListingPurchaseActions listingId={listing.id} availableQuantity={listing.quantity} onAddToCart={addListingToCart} onBuyNow={buyListingNow} onError={reportError} />}</div>
-                </article>)}</div>)}</div>}
+                {marketplaceLoading
+                    ? <div className="listing-grid loading-grid">{[1, 2, 3].map((item) => <div className="listing-skeleton" key={item} />)}</div>
+                    : <div className="listing-grid" tabIndex={0} aria-label="Available livestock listings. Scroll down to browse.">
+                        {[0, 1].map((columnIndex) => <div className="listing-grid-column" key={columnIndex}>
+                            {listings.map((listing, listingIndex) => ({ listing, listingIndex }))
+                                .filter(({ listingIndex }) => listingIndex % 2 === columnIndex)
+                                .map(({ listing, listingIndex }) => <article className="listing-card" key={listing.id} style={{ order: listingIndex }}>
+                                    <a className="listing-image-link" href={`#listing/${listing.id}`} onClick={(event) => {
+                                        event.preventDefault();
+                                        if (window.matchMedia('(min-width: 761px)').matches) {
+                                            navigateListingDetails(listing.id);
+                                        } else {
+                                            navigateMarketplaceListing(listing.id);
+                                        }
+                                    }}>
+                                        <div className="listing-image-wrap">
+                                            {listing.images[0]
+                                                ? <img src={listing.images[0].url} alt={listing.images[0].alt_text ?? listing.name} />
+                                                : <span className="listing-image-placeholder">{listing.name.slice(0, 1)}</span>}
+                                            <span className="listing-type">{listing.pricing_type === 'PER_KILO' ? 'Per kilo' : 'Per head'}</span>
+                                        </div>
+                                    </a>
+                                    <div className="listing-card-body">
+                                        <a className="listing-details-link" href={`#browse-listing/${listing.id}`} onClick={(event) => { event.preventDefault(); navigateMarketplaceListing(listing.id); }}>
+                                            <p className="eyebrow">{listing.category.name}</p>
+                                            <h3>{listing.name}</h3>
+                                            <p>{listing.breed ?? 'Healthy livestock'} <span className="muted-separator">/</span> {listing.quantity} {listing.pricing_type === 'PER_KILO' ? 'kg available' : 'head available'}</p>
+                                            {(aiSearchFilters || search.trim()) && <div className="listing-ai-summary">
+                                                <strong>Livestock details</strong>
+                                                <p className="listing-ai-description">{listing.description?.trim() || 'The seller has not added a description.'}</p>
+                                                <dl>
+                                                    {listing.sex && <div><dt>Sex</dt><dd>{listing.sex}</dd></div>}
+                                                    {listing.age_months != null && <div><dt>Age</dt><dd>{formatListingAge(listing.age_months)}</dd></div>}
+                                                    {listing.estimated_weight_kg != null && <div><dt>Estimated weight</dt><dd>{listing.estimated_weight_kg} kg per animal</dd></div>}
+                                                    {listing.health_information && <div><dt>Health</dt><dd>{listing.health_information}</dd></div>}
+                                                    {listing.vaccination_information && <div><dt>Vaccination</dt><dd>{listing.vaccination_information}</dd></div>}
+                                                </dl>
+                                            </div>}
+                                            {listing.promotion && <span className="listing-promotion-badge">{listing.promotion.name}</span>}
+                                            <div className={`listing-price${listing.promotion ? ' has-promotion' : ''}`}>
+                                                {listing.promotion && <del>{pesoPrice.format(Number(listing.original_price))}</del>}
+                                                <strong>{pesoPrice.format(Number(listing.current_price ?? (listing.pricing_type === 'PER_KILO' ? listing.price_per_kilo : listing.price_per_head)))} <small>/ {listing.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</small></strong>
+                                                {listing.promotion && <small className="listing-savings">Save {pesoPrice.format(Number(listing.original_price) - Number(listing.current_price))} per unit</small>}
+                                            </div>
+                                        </a>
+                                        <ListingCardInsights listing={listing} canEstimateDelivery={user?.role === 'BUYER'} estimate={marketplaceDelivery.estimates[listing.id]} destinationLabel={marketplaceDelivery.destinationLabel} addressLoading={marketplaceDelivery.addressLoading} estimateLoading={marketplaceDelivery.estimateLoading} error={marketplaceDelivery.error} onManageAddress={() => navigateBuyerTab('profile', 'addresses')} onRetry={marketplaceDelivery.retry} />
+                                    </div>
+                                </article>)}
+                        </div>)}
+                    </div>}
                 {!marketplaceLoading && !marketplaceError && !listings.length && <div className="empty-state"><span className="empty-icon">⌕</span><strong>{marketplaceView === 'promotions' ? 'No active promotions yet' : 'No livestock found'}</strong><p>{marketplaceView === 'promotions' ? 'There are no discounted listings available right now. Browse active livestock listings instead.' : 'Try a different search or browse all categories.'}</p><button type="button" onClick={() => navigateMarketplace('all')}>{marketplaceView === 'promotions' ? 'Browse all livestock' : 'Reset search'}</button></div>}
                 {!marketplaceLoading && listings.length > 0 && listingPage < listingLastPage && <div className="marketplace-load-more">
                     <button type="button" disabled={marketplaceLoadingMore || Boolean(marketplaceError)} aria-busy={marketplaceLoadingMore} onClick={() => setListingPage((page) => page + 1)}>
@@ -1367,23 +1650,23 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                     <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
                         <button className="modal-close" type="button" aria-label="Close login dialog" onClick={() => setAuthOpen(false)}>×</button>
                         <div className="mode-switch" role="tablist" aria-label="Account action">
-                            <button type="button" className={mode === 'login' ? 'selected' : ''} onClick={() => { setMode('login'); setAuthView('credentials'); }}>Log in</button>
-                            <button type="button" className={mode === 'register' ? 'selected' : ''} onClick={() => { setMode('register'); setAuthView('credentials'); }}>Create account</button>
+                            <button type="button" className={mode === 'login' ? 'selected' : ''} onClick={() => changeAuthMode('login')}>Log in</button>
+                            <button type="button" className={mode === 'register' ? 'selected' : ''} onClick={() => changeAuthMode('register')}>Create account</button>
                         </div>
                         {authView === 'forgot'
                             ? <>
                                 <h2 id="auth-title">Reset your password</h2>
-                                <ForgotPasswordForm initialEmail={email} onBack={() => setAuthView('credentials')} />
+                                <ForgotPasswordForm initialEmail={email} onBack={() => changeAuthView('credentials')} />
                             </>
                             : <>
                         <h2 id="auth-title">{mode === 'login' ? 'Return to your account' : 'Join the marketplace'}</h2>
-                        <form noValidate onSubmit={submit}>
-                            {mode === 'register' && <ValidatedField validationTrigger={authSubmitAttempt} label="Name" value={name} onChange={setName} validate={(value) => required(value, 'Name')} />}
-                            {mode === 'register' && <ValidatedField validationTrigger={authSubmitAttempt} label="Phone number" type="tel" value={phoneNumber} onChange={updateSellerRegistrationPhoneNumber} validate={(value) => /^(09\d{9}|\+639\d{9})$/.test(value.replace(/[\s().-]/g, '')) ? null : 'Enter a valid Philippine mobile number (09XXXXXXXXX or +639XXXXXXXXX).'} />}
-                            <ValidatedField validationTrigger={authSubmitAttempt} label="Email" type="email" value={email} onChange={setEmail} validate={validateEmail} />
-                            <ValidatedField validationTrigger={authSubmitAttempt} label="Password" type="password" value={password} onChange={setPassword} validate={validatePassword} />
+                        <form ref={authFormRef} noValidate onSubmit={submit}>
+                            {mode === 'register' && <ValidatedField name="name" serverError={authValidation.serverErrors.name} validationTrigger={authSubmitAttempt} label="Name" value={name} onChange={(value) => { authValidation.markFieldChanged('name'); setName(value); setError(null); }} validate={authValidation.validatorFor('name')} />}
+                            {mode === 'register' && <ValidatedField name="phoneNumber" serverError={authValidation.serverErrors.phoneNumber} validationTrigger={authSubmitAttempt} label="Phone number" type="tel" value={phoneNumber} onChange={updateSellerRegistrationPhoneNumber} validate={authValidation.validatorFor('phoneNumber')} />}
+                            <ValidatedField name="email" serverError={authValidation.serverErrors.email} validationTrigger={authSubmitAttempt} label="Email" type="email" value={email} onChange={(value) => { authValidation.markFieldChanged('email'); setEmail(value); setError(null); }} validate={authValidation.validatorFor('email')} />
+                            <ValidatedField name="password" serverError={authValidation.serverErrors.password} validationTrigger={authSubmitAttempt} label="Password" type="password" value={password} onChange={(value) => { authValidation.markFieldChanged('password'); setPassword(value); setError(null); }} validate={authValidation.validatorFor('password')} minLength={mode === 'register' ? passwordPolicy.minimumLength : undefined} />
                             {mode === 'register' && <>
-                                <ValidatedField validationTrigger={authSubmitAttempt} label="Confirm password" type="password" value={passwordConfirmation} onChange={setPasswordConfirmation} validate={(value) => value === password ? null : 'Passwords do not match.'} />
+                                <ValidatedField name="passwordConfirmation" serverError={authValidation.serverErrors.passwordConfirmation} validationTrigger={authSubmitAttempt} label="Confirm password" type="password" value={passwordConfirmation} onChange={(value) => { authValidation.markFieldChanged('passwordConfirmation'); setPasswordConfirmation(value); setError(null); }} validate={authValidation.validatorFor('passwordConfirmation')} minLength={passwordPolicy.minimumLength} />
                                 <ValidatedField as="select" label="Account type" value={role} onChange={(value) => setRole(value as 'BUYER' | 'SELLER')}>
                                     <option value="BUYER">Buyer</option>
                                     <option value="SELLER">Seller</option>
@@ -1399,11 +1682,12 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                                 {sellerRegistrationPhoneError && <p className="error" role="alert">{sellerRegistrationPhoneError}</p>}
                                 {sellerRegistrationPhoneMessage && <p className={sellerRegistrationVerificationToken ? 'seller-registration-phone-success' : ''} role="status">{sellerRegistrationPhoneMessage}</p>}
                             </section>}
-                            {error && <p className="error" role="alert">{error}</p>}
+                            {passwordPolicy.loadError && mode === 'register' && <p className="error" role="status">Current password requirements could not be loaded. The server will still validate your password.</p>}
+                            {(authValidation.formError || error) && <p className="error" role="alert">{authValidation.formError || error}</p>}
                             <button type="submit" disabled={loading || (mode === 'register' && role === 'SELLER' && !sellerRegistrationVerificationToken)}>{loading ? 'Working...' : mode === 'login' ? 'Log in' : mode === 'register' && role === 'SELLER' && !sellerRegistrationVerificationToken ? 'Verify your phone to continue' : 'Create account'} <span>↗</span></button>
                         </form>
                         {mode === 'login' && <>
-                            <button className="auth-forgot-password" type="button" onClick={() => setAuthView('forgot')}>Forgot password?</button>
+                            <button className="auth-forgot-password" type="button" onClick={() => changeAuthView('forgot')}>Forgot password?</button>
                             <div className="auth-divider"><span>or</span></div>
                             <button className="google-auth-button" type="button" onClick={() => window.location.assign('/api/auth/google/redirect')}>
                                 <span className="google-auth-mark" aria-hidden="true">G</span>
@@ -1516,7 +1800,10 @@ function FarmgateRoot() {
 
 root.render(
     <AppErrorBoundary>
-        <FarmgateRoot />
+        <>
+            <FarmgateRoot />
+            <AppIntro />
+        </>
     </AppErrorBoundary>,
 );
 

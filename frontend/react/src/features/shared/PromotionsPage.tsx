@@ -1,8 +1,11 @@
 import React from 'react';
 import api from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
+import { ListingCardInsights } from '../../shared/components/ListingCardInsights';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { SystemCalendar } from './SystemCalendar';
+import { useListingDeliveryEstimates } from '../../shared/hooks/useListingDeliveryEstimates';
+import type { Listing } from '../../shared/types';
 
 type PromotionTab = 'all' | 'discounts' | 'special-deals' | 'events';
 type PublicPromotion = {
@@ -29,6 +32,14 @@ type PromotionDetail = PublicPromotion & {
         id: number;
         name: string;
         description: string | null;
+        completed_orders_count: number;
+        rating_average: number | null;
+        review_count: number;
+        public_pickup_location: {
+            barangay: string | null;
+            city_municipality: string;
+            province: string;
+        } | null;
         images: { url: string; alt_text: string | null }[];
         pricing_type: 'PER_HEAD' | 'PER_KILO';
         original_price: string;
@@ -112,16 +123,22 @@ function PromotionCard({ promotion, tab, onOpen, onOpenSeller }: {
     </article>;
 }
 
-function PromotionDetails({ promotion, onOpenListing, onOpenSeller, onBack }: {
+function PromotionDetails({ promotion, onOpenListing, onOpenSeller, onBack, canEstimateDelivery, onManageAddresses }: {
     promotion: PromotionDetail;
-    onOpenListing: (listingId: number) => void;
+    onOpenListing: (listingId: number, promotionListings?: Listing[]) => void;
     onOpenSeller: (sellerId: number) => void;
     onBack: () => void;
+    canEstimateDelivery: boolean;
+    onManageAddresses?: () => void;
 }) {
     const isScheduled = promotion.status === 'SCHEDULED';
     const discountTerms = promotion.discount_type === 'PERCENTAGE'
         ? `${Number(promotion.discount_value)}% off eligible listing prices`
         : `${peso.format(Number(promotion.discount_value))} off per eligible pricing unit`;
+    const delivery = useListingDeliveryEstimates({
+        listingIds: promotion.listings.slice(0, 98).map((listing) => listing.id),
+        enabled: canEstimateDelivery,
+    });
 
     return <div className="public-promotion-detail">
         <button className="promotions-back-link public-promotion-detail-back" type="button" onClick={onBack}>← Back to promotions</button>
@@ -163,6 +180,7 @@ function PromotionDetails({ promotion, onOpenListing, onOpenSeller, onBack }: {
                                 : <strong>{peso.format(Number(listing.current_price))}</strong>}
                             <small>/ {unit}</small>
                         </div>
+                        <ListingCardInsights listing={listing} canEstimateDelivery={canEstimateDelivery} estimate={delivery.estimates[listing.id]} destinationLabel={delivery.destinationLabel} addressLoading={delivery.addressLoading} estimateLoading={delivery.estimateLoading} error={delivery.error} onManageAddress={onManageAddresses} onRetry={delivery.retry} />
                         {isScheduled && <p className="public-promotion-listing-schedule">Current price; offer begins {formatDate(promotion.starts_at)}.</p>}
                         <button className="public-promotion-open-listing" type="button" onClick={() => onOpenListing(listing.id)}>View livestock</button>
                     </div>
@@ -172,12 +190,14 @@ function PromotionDetails({ promotion, onOpenListing, onOpenSeller, onBack }: {
     </div>;
 }
 
-export function PromotionsPage({ initialTab, onTabChange, onOpenListing, onOpenSeller, showCalendar = false }: {
+export function PromotionsPage({ initialTab, onTabChange, onOpenListing, onOpenSeller, showCalendar = false, canEstimateDelivery = false, onManageAddresses }: {
     initialTab: PromotionTab;
     onTabChange: (tab: PromotionTab) => void;
-    onOpenListing: (listingId: number) => void;
+    onOpenListing: (listingId: number, promotionListings?: Listing[]) => void;
     onOpenSeller: (sellerId: number) => void;
     showCalendar?: boolean;
+    canEstimateDelivery?: boolean;
+    onManageAddresses?: () => void;
 }) {
     const [promotions, setPromotions] = React.useState<PublicPromotion[]>([]);
     const [events, setEvents] = React.useState<FarmgateEvent[]>([]);
@@ -302,7 +322,7 @@ export function PromotionsPage({ initialTab, onTabChange, onOpenListing, onOpenS
         {selectedPromotionId !== null ? detailLoading
             ? <p className="promotions-message" role="status">Loading promotion details…</p>
             : detailError ? <div className="promotions-error" role="alert"><p>{detailError}</p><button type="button" onClick={() => setRetry((value) => value + 1)}>Try again</button><button type="button" onClick={closePromotion}>Back to promotions</button></div>
-            : selectedPromotion ? <PromotionDetails promotion={selectedPromotion} onOpenListing={onOpenListing} onOpenSeller={onOpenSeller} onBack={closePromotion} />
+            : selectedPromotion ? <PromotionDetails promotion={selectedPromotion} onOpenListing={onOpenListing} onOpenSeller={onOpenSeller} onBack={closePromotion} canEstimateDelivery={canEstimateDelivery} onManageAddresses={onManageAddresses} />
                 : <div className="promotions-empty"><h2>Promotion unavailable</h2><p>This promotion is no longer visible.</p><button type="button" onClick={closePromotion}>Back to promotions</button></div>
             : initialTab === 'events' && showCalendar ? <SystemCalendar role="BUYER" onError={setError} />
             : loading ? <LoadingSkeleton variant="cards" count={4} label="Loading promotions" />

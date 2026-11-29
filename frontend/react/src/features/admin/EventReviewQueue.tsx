@@ -3,6 +3,7 @@ import api, { initializeCsrf } from '../../lib/api';
 import { confirmAction, showSuccess } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { FarmgateDetailDialog } from '../shared/FarmgateDetailDialog';
 
 type EventStatus = 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
@@ -37,7 +38,6 @@ export function EventReviewQueue({ onError, onCountChange }: { onError: (message
     const [sort, setSort] = React.useState<SortOption>('submitted_desc');
     const [reason, setReason] = React.useState('');
     const [page, setPage] = React.useState(1);
-    const [filtersOpen, setFiltersOpen] = React.useState(false);
     const [lastPage, setLastPage] = React.useState(1);
     const [total, setTotal] = React.useState(0);
     const [loading, setLoading] = React.useState(true);
@@ -123,32 +123,30 @@ export function EventReviewQueue({ onError, onCountChange }: { onError: (message
         <div className="admin-event-heading">
             <div><p className="eyebrow">Promotion moderation</p><h2 id="admin-event-queue-title">Event Review</h2><p>Review submitted events before they appear publicly.</p></div>
         </div>
-        <div className="admin-event-filter-panel">
-            <button type="button" className="admin-event-filter-toggle" aria-expanded={filtersOpen} aria-controls="admin-event-filters" onClick={() => setFiltersOpen((open) => !open)}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.5 7.5v5L10 19v-6.5z" /></svg>
-                <span>Filters</span>
-            </button>
-            <div id="admin-event-filters" className={`admin-event-controls${filtersOpen ? ' is-open' : ''}`}>
-                <label>Search<input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Title, organizer, or category" /></label>
-                <label>Status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
-                    <option value="">All statuses</option>
-                    <option value="SUBMITTED">Submitted</option>
-                    <option value="APPROVED">Approved</option>
-                    <option value="REJECTED">Rejected</option>
-                    <option value="CANCELLED">Cancelled</option>
-                </select></label>
-                <label>Sort by<select value={sort} onChange={(event) => { setSort(event.target.value as SortOption); setPage(1); }}>
-                    <option value="submitted_desc">Newest submitted</option>
-                    <option value="submitted_asc">Oldest submitted</option>
-                    <option value="title_asc">Title (A–Z)</option>
-                    <option value="title_desc">Title (Z–A)</option>
-                    <option value="organizer_asc">Organizer (A–Z)</option>
-                    <option value="event_date_asc">Event date (earliest)</option>
-                    <option value="event_date_desc">Event date (latest)</option>
-                    <option value="status_asc">Status</option>
-                </select></label>
-            </div>
-        </div>
+        <ExpandableFilters
+            className="admin-event-controls"
+            toolbarContent={<label className="admin-event-search">Search<input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Title, organizer, or category" /></label>}
+            activeFilterCount={Number(Boolean(search.trim())) + Number(status !== 'SUBMITTED')}
+            onReset={() => { setSearch(''); setStatus('SUBMITTED'); setSort('submitted_desc'); setPage(1); }}
+        >
+            <label>Status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
+                <option value="">All statuses</option>
+                <option value="SUBMITTED">Submitted</option>
+                <option value="APPROVED">Approved</option>
+                <option value="REJECTED">Rejected</option>
+                <option value="CANCELLED">Cancelled</option>
+            </select></label>
+            <label>Sort by<select value={sort} onChange={(event) => { setSort(event.target.value as SortOption); setPage(1); }}>
+                <option value="submitted_desc">Newest submitted</option>
+                <option value="submitted_asc">Oldest submitted</option>
+                <option value="title_asc">Title (A–Z)</option>
+                <option value="title_desc">Title (Z–A)</option>
+                <option value="organizer_asc">Organizer (A–Z)</option>
+                <option value="event_date_asc">Event date (earliest)</option>
+                <option value="event_date_desc">Event date (latest)</option>
+                <option value="status_asc">Status</option>
+            </select></label>
+        </ExpandableFilters>
         {!loading && !loadError && <p className="admin-event-count" aria-live="polite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5z" /><path d="M14 3v5h5M8 12h8M8 16h8" /></svg>{total.toLocaleString()} {status === 'SUBMITTED' ? (total === 1 ? 'submitted event' : 'submitted events') : (total === 1 ? 'event' : 'events')}</p>}
         {loadError && <div className="admin-event-load-error" role="alert"><p>{loadError}</p><button type="button" onClick={() => void reload()}>Try again</button></div>}
         {loading ? <LoadingSkeleton variant="table" count={3} columns={7} label="Loading event submissions" /> : events.length ? <>

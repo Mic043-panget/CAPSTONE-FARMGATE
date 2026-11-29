@@ -2,13 +2,115 @@
 
 namespace App\Services;
 
+use App\Enums\PricingType;
 use App\Models\LivestockListing;
 use App\Models\SellerPromotion;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class PromotionPricingService
 {
+    public function filterListingsByCurrentPrice(
+        Builder $listings,
+        ?float $minimum,
+        ?float $maximum,
+        ?string $pricingType,
+    ): void {
+        if ($minimum === null && $maximum === null) {
+            return;
+        }
+
+        $pricingTypes = $pricingType === null
+            ? PricingType::cases()
+            : [PricingType::from($pricingType)];
+
+        $listings->where(function (Builder $priceFilters) use ($pricingTypes, $minimum, $maximum): void {
+            foreach ($pricingTypes as $type) {
+                $priceColumn = $type === PricingType::PER_HEAD ? 'price_per_head' : 'price_per_kilo';
+                $basePrice = 'livestock_listings.'.$priceColumn;
+                $promotionPrice = $this->activePromotionPriceQuery($basePrice);
+                $priceSql = 'COALESCE(('.$promotionPrice->toSql().'), '.$basePrice.')';
+                $bindings = $promotionPrice->getBindings();
+
+                $priceFilters->orWhere(function (Builder $typeFilter) use (
+                    $type,
+                    $priceColumn,
+                    $priceSql,
+                    $bindings,
+                    $minimum,
+                    $maximum,
+                ): void {
+                    $typeFilter->where('livestock_listings.pricing_type', $type)
+                        ->whereNotNull('livestock_listings.'.$priceColumn);
+
+                    if ($minimum !== null) {
+                        $typeFilter->whereRaw($priceSql.' >= ?', [...$bindings, $minimum]);
+                    }
+                    if ($maximum !== null) {
+                        $typeFilter->whereRaw($priceSql.' <= ?', [...$bindings, $maximum]);
+                    }
+                });
+            }
+        });
+    }
+
+    public function whereCurrentPriceContains(Builder $listings, string $pattern): void
+    {
+        $listings->orWhere(function (Builder $priceFilters) use ($pattern): void {
+            foreach (PricingType::cases() as $type) {
+                $priceColumn = $type === PricingType::PER_HEAD ? 'price_per_head' : 'price_per_kilo';
+                $basePrice = 'livestock_listings.'.$priceColumn;
+                $promotionPrice = $this->activePromotionPriceQuery($basePrice);
+                $priceSql = 'COALESCE(('.$promotionPrice->toSql().'), '.$basePrice.')';
+                $bindings = $promotionPrice->getBindings();
+
+                $priceFilters->orWhere(function (Builder $typeFilter) use (
+                    $type,
+                    $priceColumn,
+                    $priceSql,
+                    $bindings,
+                    $pattern,
+                ): void {
+                    $typeFilter->where('livestock_listings.pricing_type', $type)
+                        ->whereNotNull('livestock_listings.'.$priceColumn)
+                        ->whereRaw('CAST('.$priceSql.' AS CHAR) LIKE ?', [...$bindings, $pattern]);
+                });
+            }
+        });
+    }
+
+    private function activePromotionPriceQuery(string $basePrice): QueryBuilder
+    {
+        $now = now();
+
+        return DB::table('seller_promotions as applicable_promotions')
+            ->selectRaw(
+                "CASE WHEN applicable_promotions.discount_type = 'PERCENTAGE' "
+                ."THEN CASE WHEN {$basePrice} - ROUND({$basePrice} * applicable_promotions.discount_value / 100, 2) > 0 "
+                ."THEN {$basePrice} - ROUND({$basePrice} * applicable_promotions.discount_value / 100, 2) ELSE 0 END "
+                ."ELSE CASE WHEN {$basePrice} - applicable_promotions.discount_value > 0 "
+                ."THEN {$basePrice} - applicable_promotions.discount_value ELSE 0 END END",
+            )
+            ->whereColumn('applicable_promotions.seller_id', 'livestock_listings.seller_id')
+            ->where('applicable_promotions.status', 'ACTIVE')
+            ->where('applicable_promotions.starts_at', '<=', $now)
+            ->where('applicable_promotions.ends_at', '>=', $now)
+            ->where(function ($scope): void {
+                $scope->where('applicable_promotions.applies_to_all', true)
+                    ->orWhereExists(function ($selected): void {
+                        $selected->selectRaw('1')
+                            ->from('seller_promotion_listings')
+                            ->whereColumn('seller_promotion_listings.promotion_id', 'applicable_promotions.id')
+                            ->whereColumn('seller_promotion_listings.listing_id', 'livestock_listings.id');
+                    });
+            })
+            ->orderBy('applicable_promotions.id')
+            ->limit(1);
+    }
+
     /**
      * Attach the current display price and its applicable promotion to listings.
      *

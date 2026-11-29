@@ -12,6 +12,7 @@ use App\Models\LivestockListing;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Review;
+use App\Models\SellerPromotion;
 use App\Models\User;
 use App\Services\SellerPickupLocationService;
 use App\Services\SystemSettingsService;
@@ -21,6 +22,20 @@ use Tests\TestCase;
 class ListingTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_admin_can_create_category_and_buyer_cannot(): void
+    {
+        $admin = User::factory()->create(['role' => Role::ADMIN]);
+        $this->actingAs($admin)->postJson('/api/categories', ['name' => 'Poultry'])
+            ->assertCreated()
+            ->assertJsonPath('category.name', 'Poultry')
+            ->assertJsonPath('category.slug', 'poultry');
+        $this->assertDatabaseHas('categories', ['name' => 'Poultry', 'slug' => 'poultry', 'is_active' => true]);
+
+        $this->actingAs(User::factory()->create(['role' => Role::BUYER]))
+            ->postJson('/api/categories', ['name' => 'Fish'])
+            ->assertForbidden();
+    }
 
     public function test_seller_with_verified_email_can_create_and_submit_a_per_kilo_listing(): void
     {
@@ -214,6 +229,298 @@ class ListingTest extends TestCase
         $hidden->save();
 
         $this->getJson('/api/listings')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.name', 'Visible');
+    }
+
+    public function test_marketplace_returns_distinct_completed_orders_published_listing_reviews_and_safe_pickup_area(): void
+    {
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $seller->sellerProfile()->create([
+            'address' => 'Private residential street address',
+            'latitude' => 12.6,
+            'longitude' => 121.1,
+            'pickup_location_confirmed' => true,
+            'pickup_barangay' => 'San Isidro',
+            'pickup_city_municipality' => 'Bongabong',
+            'pickup_province' => 'Oriental Mindoro',
+        ]);
+        $category = Category::create(['name' => 'Cattle', 'slug' => 'marketplace-metrics-cattle']);
+        $listing = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Marketplace metrics listing',
+            'quantity' => 2,
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 50000,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+
+        $buyer = User::factory()->create(['role' => Role::BUYER]);
+        $completedOrder = Order::create([
+            'buyer_id' => $buyer->id,
+            'seller_id' => $seller->id,
+            'status' => OrderStatus::COMPLETED,
+            'total_amount' => 100000,
+        ]);
+        foreach ([1, 2] as $quantity) {
+            OrderItem::create([
+                'order_id' => $completedOrder->id,
+                'listing_id' => $listing->id,
+                'quantity' => $quantity,
+                'unit_price' => 50000,
+                'total_amount' => 50000 * $quantity,
+                'pricing_type' => PricingType::PER_HEAD,
+            ]);
+        }
+
+        $secondBuyer = User::factory()->create(['role' => Role::BUYER]);
+        $secondCompletedOrder = Order::create([
+            'buyer_id' => $secondBuyer->id,
+            'seller_id' => $seller->id,
+            'status' => OrderStatus::COMPLETED,
+            'total_amount' => 50000,
+        ]);
+        OrderItem::create([
+            'order_id' => $secondCompletedOrder->id,
+            'listing_id' => $listing->id,
+            'quantity' => 1,
+            'unit_price' => 50000,
+            'total_amount' => 50000,
+            'pricing_type' => PricingType::PER_HEAD,
+        ]);
+
+        $cancelledBuyer = User::factory()->create(['role' => Role::BUYER]);
+        $cancelledOrder = Order::create([
+            'buyer_id' => $cancelledBuyer->id,
+            'seller_id' => $seller->id,
+            'status' => OrderStatus::CANCELLED,
+            'total_amount' => 50000,
+        ]);
+        OrderItem::create([
+            'order_id' => $cancelledOrder->id,
+            'listing_id' => $listing->id,
+            'quantity' => 1,
+            'unit_price' => 50000,
+            'total_amount' => 50000,
+            'pricing_type' => PricingType::PER_HEAD,
+        ]);
+
+        Review::create([
+            'order_id' => $completedOrder->id,
+            'listing_id' => $listing->id,
+            'buyer_id' => $buyer->id,
+            'seller_id' => $seller->id,
+            'rating' => 5,
+            'status' => 'PUBLISHED',
+        ]);
+        Review::create([
+            'order_id' => $secondCompletedOrder->id,
+            'listing_id' => $listing->id,
+            'buyer_id' => $secondBuyer->id,
+            'seller_id' => $seller->id,
+            'rating' => 1,
+            'status' => 'HIDDEN',
+        ]);
+        $deletedReview = Review::create([
+            'order_id' => $cancelledOrder->id,
+            'listing_id' => $listing->id,
+            'buyer_id' => $cancelledBuyer->id,
+            'seller_id' => $seller->id,
+            'rating' => 1,
+            'status' => 'PUBLISHED',
+        ]);
+        $deletedReview->delete();
+
+        $response = $this->getJson('/api/listings')
+            ->assertOk()
+            ->assertJsonPath('data.0.completed_orders_count', 2)
+            ->assertJsonPath('data.0.review_count', 1)
+            ->assertJsonPath('data.0.rating_average', 5)
+            ->assertJsonPath('data.0.public_pickup_location.barangay', 'San Isidro')
+            ->assertJsonPath('data.0.public_pickup_location.city_municipality', 'Bongabong')
+            ->assertJsonPath('data.0.public_pickup_location.province', 'Oriental Mindoro');
+
+        $this->assertStringNotContainsString('Private residential street address', $response->getContent());
+        $this->assertArrayNotHasKey('latitude', $response->json('data.0.public_pickup_location'));
+        $this->assertArrayNotHasKey('longitude', $response->json('data.0.public_pickup_location'));
+    }
+
+    public function test_marketplace_filters_real_weight_age_stock_price_and_public_pickup_fields(): void
+    {
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $category = Category::create(['name' => 'Other livestock', 'slug' => 'other-livestock']);
+        $matching = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Guinea Fowl',
+            'age_months' => 30,
+            'estimated_weight_kg' => 3,
+            'quantity' => 100,
+            'pickup_location' => 'Barangay San Isidro',
+            'health_information' => 'Healthy and vaccinated',
+            'vaccination_information' => 'Vaccinated this year',
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 950,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+        LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Guinea Fowl without weight',
+            'age_months' => 30,
+            'quantity' => 100,
+            'pickup_location' => 'Barangay San Isidro',
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 950,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+        LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Guinea Fowl per kilo',
+            'age_months' => 30,
+            'estimated_weight_kg' => 3,
+            'quantity' => 100,
+            'pickup_location' => 'Barangay San Isidro',
+            'pricing_type' => PricingType::PER_KILO,
+            'price_per_kilo' => 950,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+
+        $this->getJson('/api/listings?'.http_build_query([
+            'q' => 'Guinea Fowl Barangay San Isidro vaccinated',
+            'category_id' => $category->id,
+            'min_age_months' => 24,
+            'max_age_months' => 36,
+            'min_estimated_weight_kg' => 2,
+            'max_estimated_weight_kg' => 3,
+            'min_quantity' => 100,
+            'max_quantity' => 100,
+            'quantity_unit' => 'HEAD',
+            'quantity_intent' => 'AVAILABLE',
+            'min_price' => 900,
+            'max_price' => 1000,
+            'pricing_type' => PricingType::PER_HEAD->value,
+        ]))->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $matching->id);
+    }
+
+    public function test_marketplace_price_range_uses_active_promotion_and_keeps_pricing_units_separate(): void
+    {
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $category = Category::create(['name' => 'Chicken', 'slug' => 'chicken']);
+        $perHead = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Per head chicken',
+            'quantity' => 10,
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 1000,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+        $perKilo = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Per kilo chicken',
+            'quantity' => 10,
+            'pricing_type' => PricingType::PER_KILO,
+            'price_per_kilo' => 800,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+        SellerPromotion::create([
+            'seller_id' => $seller->id,
+            'name' => 'Current chicken offer',
+            'discount_type' => 'PERCENTAGE',
+            'discount_value' => 10,
+            'applies_to_all' => true,
+            'status' => 'ACTIVE',
+            'starts_at' => now()->subHour(),
+            'ends_at' => now()->addHour(),
+        ]);
+
+        $this->getJson('/api/listings?min_price=890&max_price=910&pricing_type=PER_HEAD')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $perHead->id)
+            ->assertJsonPath('data.0.current_price', '900.00');
+        $this->getJson('/api/listings?min_price=890&max_price=910&pricing_type=PER_KILO')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+        $this->getJson('/api/listings?q=900')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $perHead->id);
+        $this->assertNotSame($perHead->id, $perKilo->id);
+    }
+
+    public function test_nearby_marketplace_orders_confirmed_seller_locations_without_exposing_coordinates(): void
+    {
+        $category = Category::create(['name' => 'Goat', 'slug' => 'goat']);
+        $createListing = function (string $name, ?array $location) use ($category): LivestockListing {
+            $seller = User::factory()->create(['role' => Role::SELLER]);
+            if ($location !== null) {
+                $seller->sellerProfile()->create($location);
+            }
+
+            return LivestockListing::create([
+                'seller_id' => $seller->id,
+                'category_id' => $category->id,
+                'name' => $name,
+                'quantity' => 1,
+                'pricing_type' => PricingType::PER_HEAD,
+                'price_per_head' => 1000,
+                'status' => ListingStatus::ACTIVE,
+            ]);
+        };
+        $nearest = $createListing('Nearby goat', [
+            'latitude' => 14.001,
+            'longitude' => 121.0,
+            'pickup_location_confirmed' => true,
+        ]);
+        $farther = $createListing('Farther goat', [
+            'latitude' => 15.0,
+            'longitude' => 121.0,
+            'pickup_location_confirmed' => true,
+        ]);
+        $createListing('Goat without saved pickup location', null);
+
+        $response = $this->postJson('/api/listings/nearby', [
+            'near_lat' => 14.0,
+            'near_lng' => 121.0,
+        ])->assertOk()->assertJsonCount(2, 'data');
+
+        $this->assertSame([$nearest->id, $farther->id], collect($response->json('data'))->pluck('id')->all());
+        $this->assertArrayNotHasKey('latitude', $response->json('data.0.seller'));
+        $this->assertArrayNotHasKey('sellerProfile', $response->json('data.0.seller'));
+        $this->assertStringNotContainsString('near_lat', json_encode($response->json(), JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsString('14.001', json_encode($response->json(), JSON_THROW_ON_ERROR));
+        $this->getJson('/api/listings?near_lat=14&near_lng=121')->assertUnprocessable();
+        $this->getJson('/api/listings')->assertOk()->assertJsonCount(3, 'data');
+    }
+
+    public function test_nearby_marketplace_reports_no_results_when_no_seller_has_a_confirmed_saved_location(): void
+    {
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $seller->sellerProfile()->create([
+            'latitude' => 14.0,
+            'longitude' => 121.0,
+            'pickup_location_confirmed' => false,
+        ]);
+        $category = Category::create(['name' => 'Goat', 'slug' => 'goat']);
+        LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Unconfirmed pickup goat',
+            'quantity' => 1,
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 1000,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+
+        $this->postJson('/api/listings/nearby', ['near_lat' => 14.0, 'near_lng' => 121.0])
+            ->assertOk()
+            ->assertJsonCount(0, 'data')
+            ->assertJsonPath('total', 0);
     }
 
     public function test_marketplace_supports_load_more_page_sizes_without_changing_the_default(): void
@@ -446,6 +753,9 @@ class ListingTest extends TestCase
         $this->getJson('/api/listings/'.$listing->id)
             ->assertOk()
             ->assertJsonPath('listing.name', 'Boer Goat')
+            ->assertJsonPath('listing.completed_orders_count', 1)
+            ->assertJsonPath('listing.rating_average', 5)
+            ->assertJsonPath('listing.review_count', 1)
             ->assertJsonPath('rating_average', 5)
             ->assertJsonPath('review_count', 1)
             ->assertJsonPath('reviews.0.comment', 'Healthy and well cared for.')

@@ -2,11 +2,13 @@ import React from 'react';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import api, { initializeCsrf } from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { TabNav } from '../../shared/components/TabNav';
 import { confirmAction, showSuccess } from '../../lib/alerts';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
-import { useAccessibleDialog } from '../../shared/hooks/useAccessibleDialog';
 import { ViewDetailsAction } from '../../shared/components/Button';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
 
 type Media = { id: number; mime_type: string; original_name: string; url: string };
 type Message = { id: number; message: string; sender?: { name: string; role?: string }; created_at: string; media_files?: Media[] };
@@ -74,20 +76,8 @@ function ComplaintFieldIcon({ type }: { type: 'reason' | 'order' | 'party' | 'da
 }
 
 function CaseMedia({ files }: { files?: Media[] }) {
-    const [selected, setSelected] = React.useState<Media | null>(null);
-    const previewRef = useAccessibleDialog<HTMLElement>(Boolean(selected), () => setSelected(null));
     if (!files?.length) return <p className="complaint-muted">No evidence attached.</p>;
-    return <>
-        <div className="case-saved-media complaint-evidence">{files.map((file) => file.mime_type.startsWith('video/')
-            ? <figure key={file.id}><video src={file.url} controls preload="metadata" aria-label={file.original_name} /><figcaption>{file.original_name}</figcaption></figure>
-            : <figure key={file.id}><button className="complaint-evidence-preview" type="button" onClick={() => setSelected(file)} aria-label={`View full-size image: ${file.original_name}`}><img src={file.url} alt={file.original_name} /></button><figcaption>{file.original_name}</figcaption></figure>)}</div>
-        {selected && <div className="complaint-preview-backdrop" role="presentation" onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelected(null);
-        }}><section ref={previewRef} className="complaint-preview-dialog" role="dialog" aria-modal="true" aria-labelledby={`complaint-preview-title-${selected.id}`}>
-            <header><h4 id={`complaint-preview-title-${selected.id}`}>{selected.original_name}</h4><button type="button" onClick={() => setSelected(null)} aria-label="Close evidence preview">Close</button></header>
-            <img src={selected.url} alt={selected.original_name} />
-        </section></div>}
-    </>;
+    return <PrivateMediaList files={files} className="complaint-evidence" />;
 }
 
 export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }: {
@@ -259,10 +249,14 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
             </article>)}
         </section>
         {countsError && <p className="complaint-count-error" role="alert">{countsError}<button type="button" onClick={() => void loadCounts()}>Retry counts</button></p>}
-        <div className="complaint-filters">
+        <ExpandableFilters
+            className="complaint-filters"
+            activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(caseType)) + Number(Boolean(status))}
+            onReset={() => { setCaseType(''); setStatus(''); setSearch(''); setPage(1); }}
+        >
             <fieldset className="complaint-filter-group"><legend>Case type</legend><TabNav className="complaint-filter-tabs" label="Filter cases by type" value={caseType} onChange={(value) => { setCaseType(value); setPage(1); }} options={[{ value: '', label: 'All cases' }, { value: 'COMPLAINT', label: 'Complaints' }, { value: 'RETURN_REFUND', label: 'Returns / refunds' }]} /></fieldset>
             <fieldset className="complaint-filter-group"><legend>Case status</legend><TabNav className="complaint-filter-tabs" label="Filter cases by status" value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={[{ value: '', label: 'All statuses' }, { value: 'OPEN', label: 'Open' }, { value: 'UNDER_REVIEW', label: 'Under review' }, { value: 'RESOLVED', label: 'Resolved' }, { value: 'REJECTED', label: 'Rejected' }]} /></fieldset>
-        </div>
+        </ExpandableFilters>
         <div className="complaint-queue-tools"><label className="control-search"><span>Search cases</span><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Case reference, order, reason, or party" /></label><label>Sort by<select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label></div>
         {loading ? <LoadingSkeleton variant="table" count={5} columns={8} label="Loading complaint cases" />
             : loadError ? <p className="complaint-queue-state complaint-queue-error" role="alert">{loadError}<button type="button" onClick={load}>Try again</button></p>
@@ -282,7 +276,7 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
                     <td data-label="Reporting party"><span className="complaint-mobile-field"><span className="complaint-mobile-field-icon"><ComplaintFieldIcon type="party" /></span><span className="complaint-mobile-field-label">Party:</span><span className="complaint-mobile-field-value">{item.opened_by?.name ?? 'Buyer'}</span></span></td>
                     <td data-label="Status"><span className={`complaint-status complaint-status-${item.status.toLowerCase()}`}>{item.status.replaceAll('_', ' ')}</span></td>
                     <td data-label="Date"><span className="complaint-mobile-field"><span className="complaint-mobile-field-icon"><ComplaintFieldIcon type="date" /></span><span className="complaint-mobile-field-label">Date:</span><span className="complaint-mobile-field-value"><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleDateString()}</time></span></span></td>
-                    <td data-label="Action"><ViewDetailsAction className="complaint-expand-button" contextLabel={`case ${item.case_reference}`} expanded={expanded} controls={`complaint-details-${item.id}`} onClick={() => setExpandedCases((current) => ({ ...current, [item.id]: !current[item.id] }))} /></td>
+                    <td data-label="Action"><ViewDetailsAction contextLabel={`case ${item.case_reference}`} expanded={expanded} controls={`complaint-details-${item.id}`} onClick={() => setExpandedCases((current) => ({ ...current, [item.id]: !current[item.id] }))} /></td>
                 </tr>
                 <tr className="complaint-details-row" hidden={!expanded}><td colSpan={8}>
                 <div id={`complaint-details-${item.id}`} className="complaint-case-details">
@@ -291,7 +285,7 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
                 <div className="complaint-case-grid">
                     <section className="complaint-case-section complaint-case-summary"><h4>Case summary</h4><p>{item.description}</p><dl><div><dt>Reported by</dt><dd>{item.opened_by?.name ?? 'Buyer'}</dd></div><div><dt>Responding party</dt><dd>{item.respondent?.name ?? 'Seller'}</dd></div><div><dt>Case status</dt><dd>{item.status.replaceAll('_', ' ')}</dd></div><div><dt>Seller response due</dt><dd className={deadlineOverdue || item.escalated_at ? 'complaint-deadline-overdue' : ''}>{deadline ? <time dateTime={deadline.toISOString()}>{deadline.toLocaleString()}</time> : 'Not set'}{(deadlineOverdue || item.escalated_at) && <strong> Overdue{item.escalated_at ? ' · escalated' : ''}</strong>}</dd></div></dl></section>
                     <section className="complaint-case-section"><h4>Order and items</h4><dl><div><dt>Order reference</dt><dd>{item.order?.order_reference ?? 'Not available'}</dd></div><div><dt>Order total</dt><dd>{item.order?.total_amount != null ? money.format(Number(item.order.total_amount)) : 'Not available'}</dd></div><div><dt>Delivery fee</dt><dd>{item.order?.delivery_fee != null ? money.format(Number(item.order.delivery_fee)) : 'Not available'}</dd></div><div><dt>Payment</dt><dd>{item.order?.payment_method ?? 'Unknown'} · {item.order?.payment_status ?? 'status unknown'}</dd></div></dl>{item.order?.items?.length ? <ul className="complaint-order-items">{item.order.items.map((orderItem) => <li key={orderItem.id}>{orderItem.quantity} × {orderItem.listing?.name ?? 'Livestock item'} <span>{money.format(Number(orderItem.total_amount))}</span></li>)}</ul> : <p className="complaint-muted">Order item details unavailable.</p>}</section>
-                    <section className="complaint-case-section"><h4>Requested resolution</h4>{item.requested_amount ? <p>Requested amount <strong>{money.format(Number(item.requested_amount))}</strong></p> : <p>No monetary amount requested.</p>}{item.requested_items?.length ? <ul className="complaint-order-items">{item.requested_items.map((selected) => <li key={`${selected.name}-${selected.quantity}`}>{selected.quantity} × {selected.name} <span>{money.format(Number(selected.requested_amount))}</span></li>)}</ul> : null}{item.approved_refund_amount && <p>Approved amount: <strong>{money.format(Number(item.approved_refund_amount))}</strong></p>}<p>Refund / reimbursement state: <strong>{item.refund_status.replaceAll('_', ' ')}</strong></p>{item.payout_reference && <p>Payout reference: {item.payout_reference}</p>}{item.resolution_reason && <p>Decision reason: {item.resolution_reason}</p>}{item.payout_evidence_url && <a href={item.payout_evidence_url} target="_blank" rel="noreferrer">View protected COD payout evidence</a>}</section>
+                    <section className="complaint-case-section"><h4>Requested resolution</h4>{item.requested_amount ? <p>Requested amount <strong>{money.format(Number(item.requested_amount))}</strong></p> : <p>No monetary amount requested.</p>}{item.requested_items?.length ? <ul className="complaint-order-items">{item.requested_items.map((selected) => <li key={`${selected.name}-${selected.quantity}`}>{selected.quantity} × {selected.name} <span>{money.format(Number(selected.requested_amount))}</span></li>)}</ul> : null}{item.approved_refund_amount && <p>Approved amount: <strong>{money.format(Number(item.approved_refund_amount))}</strong></p>}<p>Refund / reimbursement state: <strong>{item.refund_status.replaceAll('_', ' ')}</strong></p>{item.payout_reference && <p>Payout reference: {item.payout_reference}</p>}{item.resolution_reason && <p>Decision reason: {item.resolution_reason}</p>}{item.payout_evidence_url && <PrivateFileViewer url={item.payout_evidence_url} fileName={`farmgate-cod-payout-evidence-${item.case_reference}`} title="COD payout evidence" />}</section>
                     <section className="complaint-case-section"><h4>Evidence</h4><CaseMedia files={item.evidence_media} /></section>
                     <section className="complaint-case-section complaint-case-conversation"><h4>Conversation</h4>{item.messages?.length ? <ol className="complaint-message-list">{item.messages.map((message) => <li key={message.id}><header><strong>{message.sender?.name ?? 'Participant'}{message.sender?.role ? ` · ${message.sender.role}` : ''}</strong><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></header><p>{message.message}</p>{message.media_files?.length ? <CaseMedia files={message.media_files} /> : null}</li>)}</ol> : <p className="complaint-muted">No messages yet.</p>}
                         {!['RESOLVED', 'REJECTED'].includes(item.status) && <div className="order-case-reply"><label htmlFor={`case-reply-${item.id}`}>Send a case update<textarea id={`case-reply-${item.id}`} value={replies[item.id] ?? ''} onChange={(event) => setReplies((current) => ({ ...current, [item.id]: event.target.value }))} maxLength={5000} /></label><button type="button" disabled={busy !== null} onClick={() => void sendMessage(item.id)}>{busy === item.id ? 'Sending…' : 'Send update'}</button></div>}

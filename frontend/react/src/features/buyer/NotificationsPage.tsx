@@ -2,6 +2,7 @@ import React from 'react';
 import api from '../../lib/api';
 import { ViewDetailsAction } from '../../shared/components/Button';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
+import { showError } from '../../lib/alerts';
 import { NotificationDeviceSettingsControls, useDeviceNotificationSettings } from './NotificationDeviceSettings';
 
 type NotificationCategory = 'ALL' | 'ORDERS' | 'CHATS' | 'SYSTEM';
@@ -28,6 +29,8 @@ type AppNotification = {
         application_reference?: string;
         vehicle_reference?: string;
         order_reference?: string;
+        transaction_reference?: string;
+        payment_reference?: string;
         status?: string;
         title?: string;
         action?: string;
@@ -64,6 +67,62 @@ function deliveryStatusLabel(channel: string, status: string): string {
     };
 
     return `${channelLabel}: ${statusLabel[status] ?? status.replaceAll('_', ' ')}`;
+}
+
+function formatNotificationTime(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Time unavailable';
+    return new Intl.DateTimeFormat('en-PH', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+        timeZone: 'Asia/Manila',
+    }).format(date);
+}
+
+function formatNotificationDateTime(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Date unavailable';
+    return new Intl.DateTimeFormat('en-PH', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+        timeZone: 'Asia/Manila',
+    }).format(date);
+}
+
+function notificationDateKey(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'unavailable';
+    const parts = new Intl.DateTimeFormat('en', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        timeZone: 'Asia/Manila',
+    }).formatToParts(date);
+    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? '';
+    return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function formatNotificationDateGroup(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Date unavailable';
+    return new Intl.DateTimeFormat('en-PH', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'Asia/Manila',
+    }).format(date);
+}
+
+function notificationPreviewMessage(message: string): string {
+    const trimmed = message.trim();
+    return trimmed.length > 160 ? `${trimmed.slice(0, 157).trimEnd()}…` : trimmed;
 }
 
 const categories: { id: NotificationCategory; label: string }[] = [
@@ -232,6 +291,123 @@ function notificationContent(notification: AppNotification, role: 'BUYER' | 'SEL
     return { title: 'Notification', message: notification.data.message ?? 'You have a new notification.' };
 }
 
+function notificationDestinationLabel(notification: AppNotification): string {
+    const data = notification.data;
+    if (data.case_id) return 'View complaint';
+    if (data.review_id) return 'View review';
+    if (data.listing_id) return 'View listing';
+    if (data.application_id) return 'View application';
+    if (data.vehicle_change_id) return 'View vehicle update';
+    if (data.audit_log_id) return 'View security log';
+    if (data.delivery_id) return 'View delivery';
+    if (data.event_id) return 'View event';
+    if (data.promotion_id) return 'View promotion';
+    if (data.order_id) return 'View order';
+    if (data.conversation_id) return 'Open conversation';
+    return 'Open related page';
+}
+
+function deliveryStatusClass(status: string): string {
+    if (status === 'delivered') return 'notification-status-delivered';
+    if (status === 'failed') return 'notification-status-failed';
+    if (status === 'queued' || status === 'sending') return 'notification-status-pending';
+    return 'notification-status-neutral';
+}
+
+function NotificationHistoryRow({
+    notification,
+    role,
+    expanded,
+    hasDestination,
+    onToggleDetails,
+    onOpenDestination,
+    onAcknowledge,
+}: {
+    notification: AppNotification;
+    role: 'BUYER' | 'SELLER' | 'RIDER' | 'ADMIN';
+    expanded: boolean;
+    hasDestination: boolean;
+    onToggleDetails: () => void;
+    onOpenDestination: () => void;
+    onAcknowledge: () => void;
+}) {
+    const generatedId = React.useId();
+    const detailsId = `notification-details-${generatedId.replace(/[^A-Za-z0-9_-]/g, '')}`;
+    const content = notificationContent(notification, role);
+    const categoryLabel = categories.find((category) => category.id === categoryFor(notification))?.label ?? 'System';
+    const emailDeliveries = notification.delivery_statuses?.filter((item) => item.channel !== 'push') ?? [];
+    const deviceDeliveries = notification.delivery_statuses?.filter((item) => item.channel === 'push') ?? [];
+    const details = [
+        { label: 'Category', value: categoryLabel },
+        { label: 'Received', value: formatNotificationDateTime(notification.created_at) },
+        { label: 'Status', value: notification.read_at ? 'Read' : 'Unread' },
+        { label: 'Priority', value: notification.is_critical ? 'Critical' : 'Normal' },
+        { label: 'Email delivery', value: emailDeliveries.length ? emailDeliveries.map((item) => deliveryStatusLabel(item.channel, item.status)).join(' · ') : '' },
+        { label: 'Device delivery', value: deviceDeliveries.length ? deviceDeliveries.map((item) => deliveryStatusLabel(item.channel, item.status)).join(' · ') : '' },
+        { label: 'Order reference', value: notification.data.order_reference ?? '' },
+        { label: 'Transaction reference', value: notification.data.transaction_reference ?? notification.data.payment_reference ?? '' },
+        { label: 'Case reference', value: notification.data.case_reference ?? '' },
+        { label: 'Review reference', value: notification.data.review_reference ?? '' },
+        { label: 'Delivery reference', value: notification.data.delivery_reference ?? '' },
+        { label: 'Application reference', value: notification.data.application_reference ?? '' },
+        { label: 'Vehicle reference', value: notification.data.vehicle_reference ?? '' },
+    ].filter((item) => item.value !== '');
+    const previewMessage = notificationPreviewMessage(content.message);
+
+    return <article className={`farmgate-notification-row${notification.read_at ? '' : ' is-unread'}${notification.is_critical ? ' is-critical' : ''}`}>
+        <div className="farmgate-notification-main">
+            <span className={`farmgate-notification-icon is-${notificationIconFor(notification)}`}><NotificationIcon kind={notificationIconFor(notification)} /></span>
+            <div className="farmgate-notification-copy">
+                <div className="farmgate-notification-heading">
+                    <strong>{content.title}</strong>
+                    {!notification.read_at && <span className="notification-unread-dot" role="img" aria-label="Unread notification" />}
+                    {notification.is_critical && <span className="farmgate-notification-critical">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4m0 3h.01" /></svg>
+                        Critical
+                    </span>}
+                </div>
+                <p title={content.message}>{previewMessage}</p>
+            </div>
+            <div className="farmgate-notification-actions">
+                <time className="farmgate-notification-time" dateTime={notification.created_at}>{formatNotificationTime(notification.created_at)}</time>
+                <span className={`farmgate-notification-status${notification.read_at ? '' : ' is-unread'}`}>{notification.read_at ? 'Read' : 'Unread'}</span>
+                <ViewDetailsAction
+                    contextLabel={content.title}
+                    expanded={expanded}
+                    controls={detailsId}
+                    disclosure
+                    onClick={onToggleDetails}
+                />
+                {notification.is_critical && notification.data.type !== 'chat_message' && !notification.read_at && <button className="farmgate-notification-acknowledge" type="button" onClick={onAcknowledge}>Acknowledge</button>}
+            </div>
+        </div>
+        <div
+            id={detailsId}
+            className={`farmgate-notification-details-panel${expanded ? ' is-expanded' : ''}`}
+            aria-hidden={!expanded}
+            inert={!expanded}
+        >
+            <div className="farmgate-notification-details">
+                <p className="notification-full-message">{content.message}</p>
+                <dl className="notification-details-grid">
+                    {details.map((item) => <div className="notification-detail-item" key={item.label}>
+                        <dt>{item.label}</dt>
+                        <dd className={item.label.endsWith('delivery') ? deliveryStatusClass(
+                            item.label === 'Email delivery'
+                                ? emailDeliveries[0]?.status ?? ''
+                                : deviceDeliveries[0]?.status ?? '',
+                        ) : undefined}>{item.value}</dd>
+                    </div>)}
+                </dl>
+                {hasDestination && <div className="notification-detail-footer">
+                    <button className="notification-destination-button" type="button" onClick={onOpenDestination}>{notificationDestinationLabel(notification)}</button>
+                </div>}
+                {!hasDestination && <p className="notification-no-destination">No related page is available for this notification.</p>}
+            </div>
+        </div>
+    </article>;
+}
+
 export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase, onOpenReview, onOpenListing, onOpenApplication, onOpenVehicleUpdate, onOpenAudit, onOpenDelivery, onOpenEvent, onOpenPromotion, onNotificationsRead, onOpenSettings, role = 'BUYER' }: {
     onOpenOrder?: (orderId: number, orderReference?: string) => void;
     onOpenConversation?: (conversationId: number) => void;
@@ -251,8 +427,9 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
     const [notifications, setNotifications] = React.useState<AppNotification[]>([]);
     const [category, setCategory] = React.useState<NotificationCategory>('ALL');
     const [currentPage, setCurrentPage] = React.useState(1);
-    const [selectedNotificationId, setSelectedNotificationId] = React.useState<string | null>(null);
+    const [expandedNotificationIds, setExpandedNotificationIds] = React.useState<Set<string>>(() => new Set());
     const [loading, setLoading] = React.useState(true);
+    const [loadRevision, setLoadRevision] = React.useState(0);
     const [error, setError] = React.useState('');
     const [readError, setReadError] = React.useState('');
     const [bulkReadCount, setBulkReadCount] = React.useState(0);
@@ -291,13 +468,6 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
         );
     }
 
-    function hasRelatedItem(notification: AppNotification): boolean {
-        const data = notification.data;
-        return Boolean(data.order_id || data.conversation_id || data.case_id || data.review_id || data.listing_id
-            || data.application_id || data.vehicle_change_id || data.audit_log_id || data.delivery_id
-            || data.event_id || data.promotion_id);
-    }
-
     async function openNotification(notification: AppNotification) {
         setReadError('');
         const data = notification.data;
@@ -329,11 +499,12 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
                 ? requestError.userMessage
                 : 'This notification could not be opened. Refresh and try again.';
             setReadError(message);
+            showError(message);
             return;
         }
 
         if (!hasOpenHandler) {
-            setSelectedNotificationId(notification.id);
+            setExpandedNotificationIds((current) => new Set(current).add(notification.id));
             return;
         }
 
@@ -363,6 +534,8 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
 
     React.useEffect(() => {
         let active = true;
+        setLoading(true);
+        setError('');
         api.get<{ notifications: AppNotification[]; unread_count: number; unread_chat_count: number; bulk_read_count: number; preferences: typeof notificationPreferences }>('/api/notifications')
             .then(async (response) => {
                 if (!active) return;
@@ -372,15 +545,15 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
                 setNotificationPreferences(response.data.preferences);
                 onNotificationsRead?.(response.data);
             })
-            .catch((requestError: { userMessage?: string }) => {
-                if (active) setError(requestError.userMessage ?? 'Notifications could not be loaded.');
+            .catch(() => {
+                if (active) setError('We couldn’t load your notifications.');
             })
             .finally(() => {
                 if (active) setLoading(false);
             });
 
         return () => { active = false; };
-    }, [onNotificationsRead]);
+    }, [loadRevision, onNotificationsRead]);
 
     React.useEffect(() => {
         let active = true;
@@ -498,6 +671,7 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
                 ? requestError.userMessage
                 : 'Notifications could not be marked as read. Try again.';
             setReadError(message);
+            showError(message);
         } finally {
             setBulkReadBusy(false);
         }
@@ -517,17 +691,19 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
                 ? requestError.userMessage
                 : 'This notification could not be acknowledged. Try again.';
             setReadError(message);
+            showError(message);
         }
     }
 
-    function viewNotification(notification: AppNotification): void {
-        if (hasRelatedItem(notification)) {
-            void openNotification(notification);
-            return;
-        }
-
-        setSelectedNotificationId((selectedId) => selectedId === notification.id ? null : notification.id);
-        if (!notification.read_at && notification.data.type !== 'chat_message') {
+    function toggleNotificationDetails(notification: AppNotification): void {
+        const isExpanded = expandedNotificationIds.has(notification.id);
+        setExpandedNotificationIds((current) => {
+            const next = new Set(current);
+            if (next.has(notification.id)) next.delete(notification.id);
+            else next.add(notification.id);
+            return next;
+        });
+        if (!isExpanded && !notification.read_at && !notification.is_critical && notification.data.type !== 'chat_message') {
             void acknowledgeNotification(notification);
         }
     }
@@ -538,6 +714,13 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
     const pageStart = (safePage - 1) * notificationPageSize;
     const pageNotifications = filteredNotifications.slice(pageStart, pageStart + notificationPageSize);
     const pageEnd = Math.min(pageStart + pageNotifications.length, filteredNotifications.length);
+    let previousDateKey = '';
+    const groupedPageNotifications = pageNotifications.map((notification) => {
+        const dateKey = notificationDateKey(notification.created_at);
+        const startsDateGroup = dateKey !== previousDateKey;
+        previousDateKey = dateKey;
+        return { notification, startsDateGroup };
+    });
 
     return <section className="buyer-notifications" aria-label="Notifications">
         {role !== 'BUYER' && <NotificationDeviceSettingsControls
@@ -547,22 +730,26 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
             enableBrowserNotifications={enableBrowserNotifications}
             disableDeviceNotifications={disableDeviceNotifications}
         />}
+        <header className="farmgate-notification-history-header">
+            <h2>Notification history</h2>
+            <span className="farmgate-notification-record-count">{filteredNotifications.length} {filteredNotifications.length === 1 ? 'record' : 'records'}</span>
+        </header>
         <div className="farmgate-notification-filter-bar">
             <nav className="farmgate-notification-filters" aria-label="Filter notifications" role="tablist">
-                {categories.map((item) => <button type="button" role="tab" aria-selected={category === item.id} className={category === item.id ? 'active' : ''} key={item.id} onClick={() => { setCategory(item.id); setCurrentPage(1); setSelectedNotificationId(null); }}>
+                {categories.map((item) => <button type="button" role="tab" aria-selected={category === item.id} className={category === item.id ? 'active' : ''} key={item.id} onClick={() => { setCategory(item.id); setCurrentPage(1); }}>
                     <NotificationIcon kind={item.id === 'ALL' ? 'all' : item.id === 'ORDERS' ? 'order' : item.id === 'CHATS' ? 'chat' : 'system'} />
                     <span>{item.label}</span>
                 </button>)}
             </nav>
             {role === 'BUYER' && onOpenSettings && <button
-                type="button"
-                className="buyer-notification-settings"
-                aria-label="Notification settings"
-                title="Notification settings"
-                onClick={onOpenSettings}
-            >
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.2 1-.9 1.7-1.5-.5a8 8 0 0 1-1.7 1l-.3 1.6h-2l-.4-1.5a8 8 0 0 1-1.9 0l-.7 1.4-1.8-.8.3-1.6a8 8 0 0 1-1.4-1.4l-1.6.3-.7-1.8 1.4-.8a8 8 0 0 1 0-1.9l-1.4-.7.8-1.8 1.6.3a8 8 0 0 1 1.4-1.4l-.3-1.6 1.8-.7.8 1.4a8 8 0 0 1 1.9 0l.7-1.4 1.8.8-.3 1.6a8 8 0 0 1 1.4 1.4l1.6-.3.7 1.8-1.4.8a8 8 0 0 1 0 1.9Z" /></svg>
-            </button>}
+                    type="button"
+                    className="buyer-notification-settings"
+                    aria-label="Notification settings"
+                    title="Notification settings"
+                    onClick={onOpenSettings}
+                >
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.2 1-.9 1.7-1.5-.5a8 8 0 0 1-1.7 1l-.3 1.6h-2l-.4-1.5a8 8 0 0 1-1.9 0l-.7 1.4-1.8-.8.3-1.6a8 8 0 0 1-1.4-1.4l-1.6.3-.7-1.8 1.4-.8a8 8 0 0 1 0-1.9l-1.4-.7.8-1.8 1.6.3a8 8 0 0 1 1.4-1.4l-.3-1.6 1.8-.7.8 1.4a8 8 0 0 1 1.9 0l.7-1.4 1.8.8-.3 1.6a8 8 0 0 1 1.4 1.4l1.6-.3.7 1.8-1.4.8a8 8 0 0 1 0 1.9Z" /></svg>
+                </button>}
         </div>
         {(bulkReadCount > 0 || notifications.some((notification) => !notification.read_at && notification.data.type !== 'chat_message')) && <div className="farmgate-notification-bulk-actions">
             <p>Critical alerts remain unread until opened or acknowledged.</p>
@@ -572,49 +759,23 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
         </div>}
         {bulkReadMessage && <p className="buyer-notifications-state" role="status">{bulkReadMessage}</p>}
         <div className="farmgate-notification-list-panel" aria-live="polite" aria-busy={loading}>
-            {loading ? <LoadingSkeleton variant="list" count={4} label="Loading notifications" /> : error ? <p className="buyer-notifications-state error" role="alert">{error}</p> : <>
+            {loading ? <LoadingSkeleton variant="list" count={4} label="Loading notifications" /> : error ? <div className="buyer-notifications-state error" role="alert"><p>{error}</p><button type="button" onClick={() => setLoadRevision((revision) => revision + 1)}>Try again</button></div> : <>
                 {readError && <p className="buyer-notifications-state error" role="alert">{readError}</p>}
                 {refreshError && <p className="buyer-notifications-state error" role="alert">{refreshError}</p>}
                 {filteredNotifications.length ? <>
                     <div className="farmgate-notification-list">
-                    {pageNotifications.map((notification) => {
-                        const content = notificationContent(notification, role);
-                        const selected = selectedNotificationId === notification.id;
-                        const iconKind = notificationIconFor(notification);
-                        return <article className={`farmgate-notification-row${notification.read_at ? '' : ' is-unread'}${notification.is_critical ? ' is-critical' : ''}`} key={notification.id}>
-                            <span className={`farmgate-notification-icon is-${iconKind}`}><NotificationIcon kind={iconKind} /></span>
-                            <div className="farmgate-notification-copy">
-                                <div className="farmgate-notification-heading">
-                                    <strong>{content.title}</strong>
-                                    <span className={`farmgate-notification-status${notification.read_at ? '' : ' is-unread'}`}>{notification.read_at ? 'Read' : 'Unread'}</span>
-                                    {notification.is_critical && <span className="farmgate-notification-critical">Critical</span>}
-                                </div>
-                                <p>{content.message}</p>
-                                {notification.delivery_statuses?.length ? <p className="farmgate-notification-delivery" aria-label="Notification delivery status">
-                                    <NotificationIcon kind="payment" />
-                                    {notification.delivery_statuses.map((delivery) => deliveryStatusLabel(delivery.channel, delivery.status)).join(' · ')}
-                                </p> : null}
-                            </div>
-                            <time className="farmgate-notification-time" dateTime={notification.created_at}>{new Date(notification.created_at).toLocaleString()}</time>
-                            <div className="farmgate-notification-actions">
-                                <ViewDetailsAction
-                                    className="farmgate-notification-details-action"
-                                    contextLabel={content.title}
-                                    expanded={selected}
-                                    controls={`notification-details-${notification.id}`}
-                                    onClick={() => viewNotification(notification)}
-                                />
-                                {notification.is_critical && notification.data.type !== 'chat_message' && !notification.read_at && <button className="farmgate-notification-acknowledge" type="button" onClick={() => void acknowledgeNotification(notification)}>Acknowledge</button>}
-                            </div>
-                            {selected && <div className="farmgate-notification-details" id={`notification-details-${notification.id}`}>
-                                <strong>{content.title}</strong>
-                                <p>{content.message}</p>
-                                <p><span>Received</span><time dateTime={notification.created_at}>{new Date(notification.created_at).toLocaleString()}</time></p>
-                                {notification.delivery_statuses?.length ? <p><span>Delivery</span>{notification.delivery_statuses.map((delivery) => deliveryStatusLabel(delivery.channel, delivery.status)).join(' · ')}</p> : null}
-                                {!hasAvailableDestination(notification) && <p className="farmgate-notification-no-destination">No related page is available for this notification.</p>}
-                            </div>}
-                        </article>;
-                    })}
+                    {groupedPageNotifications.map(({ notification, startsDateGroup }) => <React.Fragment key={notification.id}>
+                        {startsDateGroup && <div className="notification-date-group" role="heading" aria-level={3}>{formatNotificationDateGroup(notification.created_at)}</div>}
+                        <NotificationHistoryRow
+                            notification={notification}
+                            role={role}
+                            expanded={expandedNotificationIds.has(notification.id)}
+                            hasDestination={hasAvailableDestination(notification)}
+                            onToggleDetails={() => toggleNotificationDetails(notification)}
+                            onOpenDestination={() => void openNotification(notification)}
+                            onAcknowledge={() => void acknowledgeNotification(notification)}
+                        />
+                    </React.Fragment>)}
                     </div>
                     <footer className="farmgate-notification-pagination">
                         <p>Showing {pageStart + 1}–{pageEnd} of {filteredNotifications.length} records</p>
@@ -626,7 +787,8 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
                     </footer>
                 </> : <div className="buyer-notifications-empty">
                     <svg aria-hidden="true" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M18 39h12M24 6a4 4 0 0 1 4 4c5 1.5 8 5.5 8 12v7l4 5H8l4-5v-7c0-6.5 3-10.5 8-12a4 4 0 0 1 4-4Z" /><path d="m8 8 32 32" /></svg>
-                    <p>No notifications yet</p>
+                    <p>{category === 'ALL' ? 'No notifications yet.' : 'No notifications found.'}</p>
+                    {category !== 'ALL' && <button type="button" onClick={() => { setCategory('ALL'); setCurrentPage(1); }}>View all notifications</button>}
                 </div>}
             </>}
         </div>

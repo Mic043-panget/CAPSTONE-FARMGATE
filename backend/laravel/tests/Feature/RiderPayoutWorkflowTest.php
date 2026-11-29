@@ -254,9 +254,11 @@ class RiderPayoutWorkflowTest extends TestCase
             'action' => 'MANUAL_TRANSFER_CONFIRMED',
             'actor_id' => $confirmer->id,
         ]);
-        $this->actingAs($actors['rider'])->getJson('/api/rider-payouts/'.$payoutId.'/receipt')->assertOk();
+        $receiptUrl = '/api/rider-payouts/'.$payoutId.'/receipt';
+        $this->actingAs($actors['rider'])->get($receiptUrl)->assertOk();
+        $this->actingAs($actors['rider'])->get($receiptUrl.'?original=1')->assertOk()->assertHeader('Content-Type', 'application/pdf');
         $otherRider = $this->rider();
-        $this->actingAs($otherRider)->getJson('/api/rider-payouts/'.$payoutId.'/receipt')->assertForbidden();
+        $this->actingAs($otherRider)->get($receiptUrl.'?original=1')->assertForbidden();
         $this->actingAs($confirmer)->postJson('/api/admin/rider-payouts/'.$payoutId.'/manual-confirm', [])->assertOk()->assertJsonPath('idempotent', true);
         $this->assertNotNull($destination->fresh());
     }

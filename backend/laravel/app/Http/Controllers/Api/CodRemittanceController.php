@@ -83,7 +83,7 @@ class CodRemittanceController extends Controller
         abort_unless(filled($collection->proof_path), 404, 'COD collection proof is unavailable.');
         $disk = Storage::disk('delivery_proofs');
         $previewPath = app(ImageUploadService::class)->previewPath($collection->proof_path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $request->boolean('original') && $disk->exists($previewPath);
         $proofPath = $usePreview ? $previewPath : $collection->proof_path;
         abort_unless($disk->exists($proofPath), 404, 'COD collection proof could not be found.');
 
@@ -517,7 +517,7 @@ class CodRemittanceController extends Controller
         $user = $request->user();
         abort_unless($user && ($user->role === Role::ADMIN || $user->role === Role::RIDER && $remittance->rider_id === $user->id), 403);
 
-        return $this->privateProofResponse($remittance->evidence_path, $remittance->evidence_mime_type, 'COD remittance proof is unavailable.');
+        return $this->privateProofResponse($remittance->evidence_path, $remittance->evidence_mime_type, 'COD remittance proof is unavailable.', $request->boolean('original'));
     }
 
     public function payoutReceipt(Request $request, SellerPayout $payout): StreamedResponse
@@ -525,7 +525,7 @@ class CodRemittanceController extends Controller
         $user = $request->user();
         abort_unless($user && ($user->role === Role::ADMIN || $user->role === Role::SELLER && $payout->seller_id === $user->id), 403);
 
-        return $this->privateProofResponse($payout->receipt_path, $payout->receipt_mime_type, 'Seller payout receipt is unavailable.');
+        return $this->privateProofResponse($payout->receipt_path, $payout->receipt_mime_type, 'Seller payout receipt is unavailable.', $request->boolean('original'));
     }
 
     private function remittancePayload(CodRemittance $remittance): array
@@ -577,12 +577,12 @@ class CodRemittanceController extends Controller
         return trim(preg_replace('/(?<!\d)(?:\d[ -]?){7,}\d(?!\d)/u', '[masked digits]', $reason) ?? $reason);
     }
 
-    private function privateProofResponse(?string $path, ?string $mime, string $missingMessage): StreamedResponse
+    private function privateProofResponse(?string $path, ?string $mime, string $missingMessage, bool $original = false): StreamedResponse
     {
         abort_unless(filled($path), 404, $missingMessage);
         $disk = Storage::disk('delivery_proofs');
         $previewPath = app(ImageUploadService::class)->previewPath($path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $original && $disk->exists($previewPath);
         $streamPath = $usePreview ? $previewPath : $path;
         abort_unless($disk->exists($streamPath), 404, $missingMessage);
 

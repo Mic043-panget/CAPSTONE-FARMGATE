@@ -1,4 +1,43 @@
-const CACHE_NAME = 'farmgate-pwa-v2';
+const CACHE_NAME = 'farmgate-pwa-v4';
+const INTRO_VIDEO_PATH = '/videos/farmgate-intro-video.mp4';
+const ICON_PATHS = [
+    ...[16, 32, 48, 72, 96, 128, 144, 152, 180, 192, 384, 512]
+        .map((size) => `/icons/icon-${size}.png`),
+    '/icons/icon-maskable-512.png',
+    '/icons/PWA-icon_logo.png',
+];
+
+async function partialVideoResponse(response, rangeHeader) {
+    const data = await response.arrayBuffer();
+    const total = data.byteLength;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+    const unsatisfiable = () => new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${total}` },
+    });
+
+    if (!match) return unsatisfiable();
+
+    let start = match[1] === '' ? NaN : Number(match[1]);
+    let end = match[2] === '' ? total - 1 : Number(match[2]);
+    if (Number.isNaN(start)) {
+        const suffixLength = Number(match[2]);
+        if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return unsatisfiable();
+        start = Math.max(total - suffixLength, 0);
+        end = total - 1;
+    }
+
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= total || end < start) {
+        return unsatisfiable();
+    }
+
+    end = Math.min(end, total - 1);
+    const headers = new Headers(response.headers);
+    headers.set('Accept-Ranges', 'bytes');
+    headers.set('Content-Range', `bytes ${start}-${end}/${total}`);
+    headers.set('Content-Length', String(end - start + 1));
+    return new Response(data.slice(start, end + 1), { status: 206, headers });
+}
 
 self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
@@ -26,10 +65,7 @@ self.addEventListener('install', (event) => {
         ]).map((asset) => asset.startsWith('/') ? asset : `/${asset}`);
         await cache.addAll([
             '/manifest.webmanifest',
-            '/favicon.svg',
-            '/icons/icon-192.png',
-            '/icons/icon-512.png',
-            '/icons/icon-maskable-512.png',
+            ...ICON_PATHS,
             '/asset-manifest.json',
             ...new Set([...shellAssets, ...buildAssets]),
         ]);
@@ -53,6 +89,32 @@ self.addEventListener('fetch', (event) => {
 
     const url = new URL(request.url);
     if (url.origin !== self.location.origin) return;
+
+    if (url.pathname === INTRO_VIDEO_PATH) {
+        event.respondWith((async () => {
+            const cache = await caches.open(CACHE_NAME);
+            const cachedVideo = await cache.match(INTRO_VIDEO_PATH);
+            if (cachedVideo) {
+                const range = request.headers.get('range');
+                return range ? partialVideoResponse(cachedVideo, range) : cachedVideo;
+            }
+
+            const range = request.headers.get('range');
+            const fullRequest = new Request(request);
+            fullRequest.headers.delete('range');
+            const response = await fetch(fullRequest);
+            if (!response.ok || response.status !== 200) return response;
+
+            try {
+                await cache.put(INTRO_VIDEO_PATH, response.clone());
+            } catch (error) {
+                console.warn('Farmgate intro video could not be cached for offline playback.', error);
+            }
+
+            return range ? partialVideoResponse(response, range) : response;
+        })());
+        return;
+    }
 
     if (request.mode === 'navigate') {
         event.respondWith((async () => {
@@ -99,8 +161,8 @@ self.addEventListener('push', (event) => {
         body: typeof payload.body === 'string' ? payload.body : 'There is a new update in your account.',
         tag: typeof payload.notification_id === 'string' ? payload.notification_id : undefined,
         data: { url: typeof payload.url === 'string' ? payload.url : '/#notifications' },
-        icon: '/favicon.svg',
-        badge: '/favicon.svg',
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
     };
 
     event.waitUntil(self.registration.showNotification(title, options));

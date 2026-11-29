@@ -50,6 +50,14 @@ export type Listing = {
     } | null;
     estimated_weight_kg?: string | null;
     quantity: number;
+    completed_orders_count?: number;
+    rating_average?: number | string | null;
+    review_count?: number;
+    public_pickup_location?: {
+        barangay: string | null;
+        city_municipality: string;
+        province: string;
+    } | null;
     category: Category;
     seller: {
         id: number;

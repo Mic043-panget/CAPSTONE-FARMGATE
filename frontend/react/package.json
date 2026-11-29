@@ -6,6 +6,15 @@
     "scripts": {
         "build": "vite build",
         "dev": "vite --host=127.0.0.1",
+        "pretest:validation": "tsc --ignoreConfig --target ES2022 --module ESNext --noEmit false --outDir tests/.validation-build src/shared/validation.ts",
+        "test:validation": "node --test tests/validation.test.mjs",
+        "posttest:validation": "node -e \"import('node:fs').then(({ rmSync }) => rmSync('tests/.validation-build', { recursive: true, force: true }))\"",
+        "pretest:nearby": "tsc --ignoreConfig --target ES2022 --module ESNext --noEmit false --outDir tests/.geolocation-build src/shared/geolocation.ts",
+        "test:nearby": "node --test tests/geolocation.test.mjs",
+        "posttest:nearby": "node -e \"import('node:fs').then(({ rmSync }) => rmSync('tests/.geolocation-build', { recursive: true, force: true }))\"",
+        "pretest:pwa": "tsc --ignoreConfig --target ES2022 --module ESNext --noEmit false --outDir tests/.pwa-build src/shared/pwa.ts",
+        "test:pwa": "node --test tests/pwa.test.mjs",
+        "posttest:pwa": "node -e \"import('node:fs').then(({ rmSync }) => rmSync('tests/.pwa-build', { recursive: true, force: true }))\"",
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {

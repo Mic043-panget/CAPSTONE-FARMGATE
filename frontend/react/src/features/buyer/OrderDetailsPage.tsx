@@ -5,6 +5,9 @@ import type { User } from '../../shared/types';
 import { OrderRouteMap } from './OrderRouteMap';
 import { DeliveryTrackingPanel } from '../shared/DeliveryTrackingPanel';
 import { OrderCasePanel } from './OrderCasePanel';
+import { useAccessibleDialog } from '../../shared/hooks/useAccessibleDialog';
+import { ViewDetailsAction } from '../../shared/components/Button';
+import { downloadReceipt } from '../../shared/downloadReceipt';
 
 type OrderDetails = {
     id: number;
@@ -133,6 +136,7 @@ export function OrderDetailsPage({ orderId, user, onBack, onChatWithSeller, onOp
     const [requestingUpdate, setRequestingUpdate] = React.useState(false);
     const [updateRequested, setUpdateRequested] = React.useState(false);
     const [receiptOpen, setReceiptOpen] = React.useState(false);
+    const receiptDialogRef = useAccessibleDialog<HTMLElement>(receiptOpen, () => setReceiptOpen(false));
     const [deliveryCode, setDeliveryCode] = React.useState<{ code: string } | null>(null);
     const [deliveryCodeLoading, setDeliveryCodeLoading] = React.useState(false);
 
@@ -158,9 +162,14 @@ export function OrderDetailsPage({ orderId, user, onBack, onChatWithSeller, onOp
 
     React.useEffect(() => {
         if (!receiptOpen) return undefined;
+        const previousOverflow = document.body.style.overflow;
         document.body.classList.add('printing-order-receipt');
+        document.body.style.overflow = 'hidden';
 
-        return () => document.body.classList.remove('printing-order-receipt');
+        return () => {
+            document.body.classList.remove('printing-order-receipt');
+            document.body.style.overflow = previousOverflow;
+        };
     }, [receiptOpen]);
 
     async function requestOrderUpdate() {
@@ -286,7 +295,7 @@ export function OrderDetailsPage({ orderId, user, onBack, onChatWithSeller, onOp
             </section>
             <section className="buyer-order-actions" aria-label="Order actions">
                 <button type="button" onClick={() => void requestOrderUpdate()} disabled={requestingUpdate || updateRequested}>{requestingUpdate ? 'Requesting update...' : updateRequested ? 'Update requested' : 'Request order update'}</button>
-                <button type="button" onClick={() => setReceiptOpen(true)}>View order receipt</button>
+                <ViewDetailsAction contextLabel={`receipt for order ${order.order_reference}`} hasPopup="dialog" onClick={() => setReceiptOpen(true)} />
                 <button type="button" onClick={() => order.seller?.id && onChatWithSeller(order.seller.id)} disabled={!order.seller?.id}>Chat with seller</button>
             </section>
             <OrderCasePanel order={order} onError={onError} />
@@ -320,7 +329,7 @@ export function OrderDetailsPage({ orderId, user, onBack, onChatWithSeller, onOp
                 buyerLongitude={order.shipping_address?.longitude ?? null}
             />}
             {receiptOpen && <div className="buyer-order-receipt-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setReceiptOpen(false); }}>
-                <section className="buyer-order-receipt" role="dialog" aria-modal="true" aria-labelledby="buyer-order-receipt-title">
+                <section ref={receiptDialogRef} className="buyer-order-receipt" role="dialog" aria-modal="true" aria-labelledby="buyer-order-receipt-title">
                     <button className="buyer-order-receipt-close" type="button" aria-label="Close receipt" onClick={() => setReceiptOpen(false)}>×</button>
                     <p className="eyebrow">FARMGATE · Order receipt</p>
                     <h2 id="buyer-order-receipt-title">Order {order.order_reference}</h2>
@@ -361,7 +370,11 @@ export function OrderDetailsPage({ orderId, user, onBack, onChatWithSeller, onOp
                         <small>Reference verification does not confirm payment or delivery.</small>
                     </div>
                     <div className="buyer-order-receipt-actions">
-                        <button className="buyer-order-receipt-done" type="button" onClick={() => window.print()}>Print receipt</button>
+                        <button className="buyer-order-receipt-done" type="button" onClick={() => {
+                            const receipt = receiptDialogRef.current;
+                            if (receipt) downloadReceipt(receipt, `Farmgate_Order_${order.order_reference}.html`);
+                        }}>Download receipt (HTML)</button>
+                        <button className="buyer-order-receipt-done" type="button" onClick={() => window.print()}>Print / save as PDF</button>
                         <button className="buyer-order-receipt-done" type="button" onClick={() => setReceiptOpen(false)}>Done</button>
                     </div>
                 </section>

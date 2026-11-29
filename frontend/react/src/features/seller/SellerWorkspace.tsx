@@ -2,6 +2,7 @@ import React from 'react';
 import api, { initializeCsrf } from '../../lib/api';
 import type { Category, Listing, User } from '../../shared/types';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { ComplaintList } from './ComplaintList';
 import { ReviewList } from './ReviewList';
 import { SellerListingForm } from './SellerListingForm';
@@ -26,6 +27,9 @@ import { SettingsCategoryIcon } from '../shared/SettingsCategoryIcon';
 import { FarmgateBrand } from '../shared/FarmgateBrand';
 import { WorkspaceSidebarIcon } from '../shared/WorkspaceSidebarIcon';
 import { ListingDetails } from '../buyer/ListingDetails';
+import { FileDropzone } from '../../shared/components/FileDropzone';
+import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
+import { compressProfileImage } from '../../shared/imageCompression';
 
 const LocationMap = React.lazy(() => import('../../shared/components/LocationMap').then((module) => ({ default: module.LocationMap })));
 
@@ -213,6 +217,8 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
     const [businessPhone, setBusinessPhone] = React.useState('');
     const [businessAddress, setBusinessAddress] = React.useState('');
     const [profileSaving, setProfileSaving] = React.useState(false);
+    const [profilePhotoBusy, setProfilePhotoBusy] = React.useState(false);
+    const [profilePhotoCandidate, setProfilePhotoCandidate] = React.useState<File | null>(null);
     const [currentPassword, setCurrentPassword] = React.useState('');
     const [newPassword, setNewPassword] = React.useState('');
     const [passwordConfirmation, setPasswordConfirmation] = React.useState('');
@@ -523,6 +529,49 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
             onError(requestError.userMessage ?? requestError.response?.data?.message ?? 'The account preference could not be saved.');
         } finally {
             setSavingPreference(null);
+        }
+    }
+
+    async function updateSellerProfilePhoto(file: File | null) {
+        if (!file) return;
+        const validationError = imageUploadError(file);
+        if (validationError) {
+            onError(validationError);
+            return;
+        }
+        if (!await confirmAction({ title: 'Update your profile photo?', text: 'The new image will appear on your FarmGate account.', confirmText: 'Update photo' })) return;
+
+        setProfilePhotoBusy(true);
+        try {
+            const optimizedFile = await compressProfileImage(file);
+            setProfilePhotoCandidate(optimizedFile);
+            await initializeCsrf();
+            const formData = new FormData();
+            formData.append('photo', optimizedFile);
+            const response = await api.post<{ user: User }>('/api/profile/photo', formData);
+            onUserUpdated(response.data.user);
+            setProfilePhotoCandidate(null);
+            showSuccess('Profile photo updated.');
+        } catch (requestError: any) {
+            onError(requestError?.message ?? requestError?.userMessage ?? requestError?.response?.data?.message ?? 'The profile photo could not be uploaded.');
+        } finally {
+            setProfilePhotoBusy(false);
+        }
+    }
+
+    async function removeSellerProfilePhoto() {
+        if (!await confirmAction({ title: 'Remove your profile photo?', text: 'Your account will return to its default profile image.', confirmText: 'Remove photo', danger: true })) return;
+        setProfilePhotoBusy(true);
+        try {
+            await initializeCsrf();
+            const response = await api.delete<{ user: User }>('/api/profile/photo');
+            onUserUpdated(response.data.user);
+            setProfilePhotoCandidate(null);
+            showSuccess('Profile photo removed.');
+        } catch (requestError: any) {
+            onError(requestError?.userMessage ?? requestError?.response?.data?.message ?? 'The profile photo could not be removed.');
+        } finally {
+            setProfilePhotoBusy(false);
         }
     }
 
@@ -884,15 +933,19 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                     <div className="seller-work-heading">
                         <div><p className="eyebrow">Catalog</p><h2>My listings</h2></div>
                         <div className="seller-listing-heading-actions">
-                            <button className="seller-inline-action seller-listing-inventory-action" type="button" onClick={() => { setNotice(null); setInventoryListingKey(null); window.location.hash = 'inventory'; setPage('inventory'); }}>
+                            <button aria-label="Inventory & sales history" title="Inventory & sales history" className="seller-inline-action seller-listing-inventory-action" type="button" onClick={() => { setNotice(null); setInventoryListingKey(null); window.location.hash = 'inventory'; setPage('inventory'); }}>
                                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19V5M4 19h16" /><path d="m7 15 4-4 3 2 5-6" /><circle cx="7" cy="15" r="1" /><circle cx="11" cy="11" r="1" /><circle cx="14" cy="13" r="1" /><circle cx="19" cy="7" r="1" /></svg>
-                                Inventory &amp; sales history
+                                <span className="seller-listing-action-label">Inventory &amp; sales history</span>
                             </button>
-                            <button className="seller-inline-action seller-listing-pickup-action" type="button" onClick={openPickupLocationSettings}>
-                                {pickupLocationConfirmed ? 'Pickup location' : 'Set pickup location'}
+                            <button aria-label={pickupLocationConfirmed ? 'Pickup location' : 'Set pickup location'} title={pickupLocationConfirmed ? 'Pickup location' : 'Set pickup location'} className="seller-inline-action seller-listing-pickup-action" type="button" onClick={openPickupLocationSettings}>
+                                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></svg>
+                                <span className="seller-listing-action-label">{pickupLocationConfirmed ? 'Pickup location' : 'Set pickup location'}</span>
                             </button>
-                            <button className="seller-inline-action seller-listing-add-action" type="button" onClick={() => setListingFormOpen((open) => !open)}>
-                                {listingFormOpen ? 'Close form' : <><span>Add listing</span><span aria-hidden="true">+</span></>}
+                            <button aria-label={listingFormOpen ? 'Close listing form' : 'Add listing'} title={listingFormOpen ? 'Close listing form' : 'Add listing'} className="seller-inline-action seller-listing-add-action" type="button" onClick={() => setListingFormOpen((open) => !open)}>
+                                {listingFormOpen
+                                    ? <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
+                                    : <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>}
+                                <span className="seller-listing-action-label">{listingFormOpen ? 'Close form' : 'Add listing'}</span>
                             </button>
                         </div>
                     </div>
@@ -915,14 +968,18 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                     setListingRevision((revision) => revision + 1);
                     showSuccess('Listing changes saved.');
                 }} />}
-                    <div className="seller-listing-toolbar">
-                        <label className="seller-listing-control seller-listing-search">
+                    <ExpandableFilters
+                        className="seller-listing-toolbar"
+                        toolbarContent={<label className="seller-listing-control seller-listing-search">
                             <span>Search listings</span>
                             <span className="seller-listing-control-input"><SellerListingIcon name="search" /><input type="search" value={listingSearch} onChange={(event) => {
                                 setListingSearch(event.target.value);
                                 setListingPage(1);
                             }} placeholder="Search by name or category" aria-label="Search listings by name or category" /></span>
-                        </label>
+                        </label>}
+                        activeFilterCount={Number(Boolean(listingSearch.trim())) + Number(Boolean(listingCategoryFilter)) + Number(Boolean(listingStatusFilter))}
+                        onReset={() => { setListingSearch(''); setListingCategoryFilter(''); setListingStatusFilter(''); setListingPage(1); }}
+                    >
                         <label className="seller-listing-control">
                             <span>Category</span>
                             <span className="seller-listing-control-input"><SellerListingIcon name="category" /><select value={listingCategoryFilter} onChange={(event) => {
@@ -954,7 +1011,7 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                                 {listingSortOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
                             </select></span>
                         </label>
-                    </div>
+                    </ExpandableFilters>
                     {listingLoading ? <p className="seller-loading seller-listing-state" role="status">Loading your listings...</p> : listingLoadingError ? <div className="seller-listing-state seller-listing-load-error">
                         <p role="alert">{listingLoadingError}</p>
                         <button className="seller-inline-action" type="button" onClick={() => setListingRevision((revision) => revision + 1)}>Try again</button>
@@ -1096,6 +1153,15 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                 <p id="seller-account-management-heading" className="seller-account-management-heading">Account management</p>
                 <section className="seller-settings-section" id="seller-settings-panel-profile" role="tabpanel" aria-labelledby="seller-settings-tab-profile" hidden={settingsTab !== 'profile'} tabIndex={-1}>
                     <div className="seller-work-heading settings-category-heading"><span className="settings-section-icon"><SettingsCategoryIcon name="account" /></span><div><p className="eyebrow">Seller account</p><h3 id="seller-profile-settings-heading">Profile &amp; business</h3><p>Manage your seller account and business contact details.</p></div></div>
+                    <div className="seller-profile-photo-settings" style={{ marginBottom: '1rem' }}>
+                        {profilePhotoCandidate
+                            ? <ImageUploadPreview file={profilePhotoCandidate} alt="Selected seller profile photo preview" />
+                            : user.profile_photo_url
+                                ? <img className="image-upload-preview" src={user.profile_photo_url} alt={`${user.name}'s profile`} />
+                                : null}
+                        <FileDropzone label="Profile photo" accept="image/jpeg,image/png,image/webp" disabled={profilePhotoBusy} buttonLabel={profilePhotoBusy ? 'Updating...' : 'Change photo'} onFiles={(files) => void updateSellerProfilePhoto(files[0] ?? null)} helperText={IMAGE_UPLOAD_HINT} />
+                        {user.profile_photo_url && <button type="button" className="seller-text-action" disabled={profilePhotoBusy} onClick={() => void removeSellerProfilePhoto()}>Remove photo</button>}
+                    </div>
                     <form className="seller-account-form" onSubmit={saveSellerAccount}>
                         <label>Account name<input type="text" autoComplete="name" maxLength={120} required value={sellerName} onChange={(event) => setSellerName(event.target.value)} /></label>
                         <label>Username<input type="text" autoComplete="username" minLength={3} maxLength={32} pattern="[A-Za-z0-9_\-]+" required value={sellerUsername} onChange={(event) => setSellerUsername(event.target.value)} /></label>

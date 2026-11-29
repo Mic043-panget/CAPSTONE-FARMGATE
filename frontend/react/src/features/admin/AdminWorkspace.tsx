@@ -363,7 +363,7 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
                 { label: 'Seller', className: 'admin-order-seller-cell', render: (row) => <div className="admin-order-card-meta"><AdminOrderSummaryIcon name="seller" /><span><small>Seller</small><strong>{row.seller?.name ?? '—'}</strong></span></div> },
                 { label: 'Status', className: 'admin-order-status-cell', render: (row) => <span className={`status-pill admin-order-status admin-order-status--${orderStatusTone(row.display_status ?? row.status)}`}>{orderStatusLabel(row.display_status ?? row.status)}</span> },
                 { label: 'Total', className: 'admin-order-total admin-order-total-cell', render: (row) => <div className="admin-order-card-meta admin-order-card-total"><AdminOrderSummaryIcon name="total" /><span><small>Total</small><strong>PHP {Number(row.total_amount ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span></div> },
-                { label: 'Actions', className: 'admin-order-actions-cell', render: (row) => <AdminOrderReceipt orderId={row.id} reference={row.order_reference} onError={onError} openInitially={notificationOrderId === Number(row.id)} onOpenStarted={() => setNotificationOrderId(null)} triggerLabel="View details" showMoreActions /> },
+                { label: 'Actions', className: 'admin-order-actions-cell', render: (row) => <AdminOrderReceipt orderId={row.id} reference={row.order_reference} onError={onError} openInitially={notificationOrderId === Number(row.id)} onOpenStarted={() => setNotificationOrderId(null)} showDetailsAction showMoreActions /> },
             ]} />;
             case 'transactions': return <ReportPanel role="ADMIN" preparedBy={userName} onError={onError} onAnalyze={analyzeReport} />;
             case 'payments': return <AdminPaymentsPage onError={onError} onOpenSystemSettings={() => { setSettingsInitialCategory('finance'); navigate('settings'); }} />;
@@ -380,7 +380,7 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
                 } },
                 { label: 'Action', className: 'admin-delivery-actions-cell', render: (row, refresh) => <AdminDeliveryDetails deliveryId={row.id} deliveryReference={row.delivery_reference} onError={onError} onCorrected={refresh} /> },
             ]} />;
-            case 'categories': return <AdminDataTable title="Categories" eyebrow="Catalog" endpoint="admin/categories" collection="categories" onError={onError} controls={<button className="admin-back-to-listings" type="button" onClick={() => navigate('listings')}><span aria-hidden="true">←</span>Back to listings</button>} columns={[{ label: 'Category', render: (row) => <strong>{row.name}</strong> }, { label: 'Slug', render: (row) => row.slug }, { label: 'Listings', render: (row) => row.listings_count }, { label: 'Status', render: (row) => row.is_active ? 'Active' : 'Inactive' }]} />;
+            case 'categories': return <AdminDataTable title="Categories" eyebrow="Catalog" endpoint="admin/categories" collection="categories" onError={onError} controls={<button className="admin-back-to-listings" type="button" onClick={() => navigate('listings')}><span aria-hidden="true">←</span>Back to listings</button>} createAction={{ label: 'Add category', endpoint: 'categories', fieldLabel: 'Category name', successMessage: 'Category added.' }} columns={[{ label: 'Category', render: (row) => <strong>{row.name}</strong> }, { label: 'Slug', render: (row) => row.slug }, { label: 'Listings', render: (row) => row.listings_count }, { label: 'Status', render: (row) => row.is_active ? 'Active' : 'Inactive' }]} />;
             case 'complaints': return <ComplaintQueue onError={onError} initialCaseId={notificationCaseId ?? undefined} onInitialCaseHandled={() => setNotificationCaseId(null)} />;
             case 'reviews': return <ReviewQueue onError={onError} initialReviewId={notificationReviewId ?? undefined} onInitialReviewHandled={() => setNotificationReviewId(null)} />;
             case 'rider': return <AdminRiderPage onError={onError} initialApplicationId={notificationApplicationId ?? undefined} onInitialApplicationHandled={() => setNotificationApplicationId(null)} initialVehicleChangeId={notificationVehicleChangeId ?? undefined} onInitialVehicleChangeHandled={() => setNotificationVehicleChangeId(null)} />;
@@ -407,7 +407,7 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
     const navigationItems = primaryNavigation.filter((item) => !['orders', 'deliveries', 'categories'].includes(item.id));
 
     return <main className="admin-shell">
-        <aside className={`admin-sidebar role-sidebar admin-workspace-sidebar${mobileNavOpen ? ' mobile-open' : ''}`} onKeyDown={(event) => {
+        <aside className={`admin-sidebar role-sidebar admin-workspace-sidebar farmgate-admin-sidebar${mobileNavOpen ? ' mobile-open' : ''}`} onKeyDown={(event) => {
             if (event.key === 'Escape') setMobileNavOpen(false);
         }}>
             <WorkspaceMobileHeader role="admin" menuOpen={mobileNavOpen} controlsId="admin-mobile-navigation" onToggle={() => setMobileNavOpen((open) => !open)} location="Bongabong, Oriental Mindoro" notificationCount={unreadNotificationCount} notificationsActive={page === 'notifications'} onOpenNotifications={() => navigate('notifications')} />
@@ -418,7 +418,7 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
                     {navigationItems.map((item) => item.id === 'transactions'
                         ? <div className="nav-dropdown" key={item.id} ref={transactionsRef}>
                             <button className={['transactions', 'orders', 'deliveries'].includes(page) ? 'active' : ''} type="button" aria-expanded={transactionsOpen} aria-haspopup="menu" onClick={() => setTransactionsOpen((open) => !open)}>
-                                <span className="nav-icon"><WorkspaceSidebarIcon name={item.id} /></span>{item.label}<span className="nav-chevron" aria-hidden="true">{transactionsOpen ? '▲' : '▼'}</span>
+                                <span className="nav-icon admin-workspace-icon"><WorkspaceSidebarIcon name={item.id} /></span>{item.label}<span className="nav-chevron" aria-hidden="true">{transactionsOpen ? '▲' : '▼'}</span>
                             </button>
                             {transactionsOpen && <div className="nav-submenu" role="menu">
                                 <button className={page === 'orders' ? 'active' : ''} type="button" role="menuitem" aria-current={page === 'orders' ? 'page' : undefined} onClick={() => navigate('orders')}>Orders</button>
@@ -426,10 +426,13 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
                             </div>}
                         </div>
                         : <button className={`${page === item.id ? 'active' : ''}${item.id === 'notifications' ? ' admin-notifications-sidebar-link' : ''}${mobileDrawerExcludedPages.includes(item.id) ? ' admin-mobile-menu-excluded' : ''}`} type="button" key={item.id} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
-                            <span className="nav-icon"><WorkspaceSidebarIcon name={item.id} /></span>{item.label}
+                            <span className="nav-icon admin-workspace-icon"><WorkspaceSidebarIcon name={item.id} /></span>{item.label}
                         </button>)}
                 </nav>
-                <button className="sidebar-logout" type="button" onClick={onLogout}>Log out <span>↗</span></button>
+                <button className="sidebar-logout" type="button" onClick={onLogout}>
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4H5v16h5M9 12h12m-4-4 4 4-4 4" /></svg>
+                    Log out
+                </button>
             </div>
         </aside>
         <section className={`admin-content${page === 'dashboard' ? ' admin-dashboard-content' : ''}${page === 'users' ? ' admin-users-content' : ''}`}>

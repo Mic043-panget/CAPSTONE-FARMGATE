@@ -8,15 +8,18 @@ use App\Enums\ReviewStatus;
 use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Jobs\ModerateListing;
+use App\Models\BuyerAddress;
 use App\Models\Category;
 use App\Models\LivestockListing;
 use App\Models\Review;
 use App\Models\User;
 use App\Rules\ValidFarmgateImage;
+use App\Services\DeliveryDistanceService;
 use App\Services\ImageUploadService;
 use App\Services\PromotionPricingService;
 use App\Services\SellerPickupLocationService;
 use App\Services\SystemSettingsService;
+use App\Support\LivestockCategorySynonyms;
 use App\Support\SellerInventoryListingKey;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\JsonResponse;
@@ -37,16 +40,13 @@ class ListingController extends Controller
         'kilograms', 'month', 'months', 'year', 'years',
     ];
 
-    private const LIVESTOCK_SEARCH_SYNONYMS = [
-        ['goat', 'goats', 'kambing'],
-        ['carabao', 'kalabaw', 'buffalo', 'buffaloes'],
-        ['cow', 'cows', 'cattle', 'baka', 'bovine'],
-        ['swine', 'pig', 'pigs', 'hog', 'hogs', 'baboy', 'pork'],
-        ['sheep', 'lamb', 'lambs', 'tupa'],
-    ];
-
     public function index(Request $request, SystemSettingsService $settings, PromotionPricingService $promotionPricing): JsonResponse
     {
+        abort_unless(
+            ! $request->isMethod('GET') || (! $request->query->has('near_lat') && ! $request->query->has('near_lng')),
+            422,
+            'Nearby search coordinates must be sent in the request body.',
+        );
         $filters = $request->validate([
             'q' => ['nullable', 'string', 'max:120'],
             'category_id' => ['nullable', 'integer', 'min:1'],
@@ -55,11 +55,37 @@ class ListingController extends Controller
             'max_age_months' => ['nullable', 'integer', 'min:0', 'max:600'],
             'min_price' => ['nullable', 'numeric', 'min:0', 'max:100000000'],
             'max_price' => ['nullable', 'numeric', 'min:0', 'max:100000000'],
+            'min_estimated_weight_kg' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'max_estimated_weight_kg' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'min_quantity' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'max_quantity' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'quantity_unit' => ['nullable', Rule::in(['HEAD', 'KG'])],
+            'quantity_intent' => ['nullable', Rule::in(['ORDER', 'AVAILABLE'])],
             'pricing_type' => ['nullable', Rule::in(array_map(static fn (PricingType $type): string => $type->value, PricingType::cases()))],
+            'near_lat' => ['nullable', 'numeric', 'between:-90,90'],
+            'near_lng' => ['nullable', 'numeric', 'between:-180,180'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:20'],
         ]);
+        abort_unless(isset($filters['near_lat']) === isset($filters['near_lng']), 422, 'Both nearby coordinates are required.');
+        abort_unless(
+            (! isset($filters['min_quantity']) && ! isset($filters['max_quantity']))
+                || isset($filters['quantity_unit']),
+            422,
+            'A stock quantity unit is required.',
+        );
+        foreach ([
+            ['min_age_months', 'max_age_months'],
+            ['min_price', 'max_price'],
+            ['min_estimated_weight_kg', 'max_estimated_weight_kg'],
+            ['min_quantity', 'max_quantity'],
+        ] as [$minimumKey, $maximumKey]) {
+            if (isset($filters[$minimumKey], $filters[$maximumKey]) && $filters[$minimumKey] > $filters[$maximumKey]) {
+                abort(422, 'The maximum value must be at least the minimum value.');
+            }
+        }
         $query = LivestockListing::query()
-            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status'])
+            ->withMarketplaceMetrics()
+            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
             ->where('status', ListingStatus::ACTIVE);
         if ($request->boolean('promotions')) {
             $now = now();
@@ -98,17 +124,19 @@ class ListingController extends Controller
             if ($terms === []) {
                 $terms = [$term];
             }
-            foreach (self::LIVESTOCK_SEARCH_SYNONYMS as $synonyms) {
-                if (array_intersect($terms, $synonyms) !== []) {
-                    $terms = array_merge($terms, $synonyms);
-                }
+            if (preg_match('/\bper\s+(?:heads?|animals?)\b|\/\s*(?:heads?|animals?)\b/iu', $term) === 1) {
+                $terms[] = PricingType::PER_HEAD->value;
+            }
+            if (preg_match('/\bper\s+(?:kgs?|kilos?|kilograms?)\b|\/\s*(?:kgs?|kilos?)\b/iu', $term) === 1) {
+                $terms[] = PricingType::PER_KILO->value;
             }
             $terms = array_values(array_unique($terms));
+            $terms = LivestockCategorySynonyms::expandSearchTerms($terms);
 
-            $query->where(function ($listingQuery) use ($terms): void {
+            $query->where(function ($listingQuery) use ($terms, $promotionPricing): void {
                 foreach ($terms as $searchTerm) {
                     $pattern = "%{$searchTerm}%";
-                    $listingQuery->orWhere(function ($matchingTerm) use ($pattern): void {
+                    $listingQuery->orWhere(function ($matchingTerm) use ($pattern, $promotionPricing): void {
                         $matchingTerm->where('name', 'like', $pattern)
                             ->orWhere('breed', 'like', $pattern)
                             ->orWhere('description', 'like', $pattern)
@@ -116,15 +144,14 @@ class ListingController extends Controller
                             ->orWhere('age_months', 'like', $pattern)
                             ->orWhere('estimated_weight_kg', 'like', $pattern)
                             ->orWhere('quantity', 'like', $pattern)
+                            ->orWhere('pricing_type', 'like', $pattern)
                             ->orWhere('price_per_head', 'like', $pattern)
                             ->orWhere('price_per_kilo', 'like', $pattern)
                             ->orWhere('pickup_location', 'like', $pattern)
                             ->orWhere('health_information', 'like', $pattern)
                             ->orWhere('vaccination_information', 'like', $pattern)
-                            ->orWhereHas('category', fn ($categoryQuery) => $categoryQuery->where('name', 'like', $pattern))
-                            ->orWhereHas('seller.sellerProfile', fn ($profileQuery) => $profileQuery
-                                ->where('shop_name', 'like', $pattern)
-                                ->orWhere('business_name', 'like', $pattern));
+                            ->orWhereHas('category', fn ($categoryQuery) => $categoryQuery->where('name', 'like', $pattern));
+                        $promotionPricing->whereCurrentPriceContains($matchingTerm, $pattern);
                     });
                 }
             });
@@ -146,36 +173,56 @@ class ListingController extends Controller
             $query->where('age_months', '<=', (int) $filters['max_age_months']);
         }
 
+        if (filled($filters['min_estimated_weight_kg'] ?? null)) {
+            $query->where('estimated_weight_kg', '>=', (float) $filters['min_estimated_weight_kg']);
+        }
+
+        if (filled($filters['max_estimated_weight_kg'] ?? null)) {
+            $query->where('estimated_weight_kg', '<=', (float) $filters['max_estimated_weight_kg']);
+        }
+
         if (filled($filters['pricing_type'] ?? null)) {
             $pricingType = $filters['pricing_type'];
             abort_unless(in_array($pricingType, array_map(fn (PricingType $type): string => $type->value, PricingType::cases()), true), 422);
             $query->where('pricing_type', $pricingType);
         }
 
-        if (filled($filters['min_price'] ?? null)) {
-            $minPrice = (float) $filters['min_price'];
-            $query->where(function ($priceQuery) use ($minPrice): void {
-                $priceQuery->where(function ($q) use ($minPrice): void {
-                    $q->where('pricing_type', PricingType::PER_HEAD)
-                        ->where('price_per_head', '>=', $minPrice);
-                })->orWhere(function ($q) use ($minPrice): void {
-                    $q->where('pricing_type', PricingType::PER_KILO)
-                        ->where('price_per_kilo', '>=', $minPrice);
-                });
-            });
+        if (filled($filters['quantity_unit'] ?? null)) {
+            $query->where('pricing_type', $filters['quantity_unit'] === 'HEAD' ? PricingType::PER_HEAD : PricingType::PER_KILO);
+            if (filled($filters['min_quantity'] ?? null)) {
+                $query->where('quantity', '>=', (float) $filters['min_quantity']);
+            }
+            if (($filters['quantity_intent'] ?? null) === 'AVAILABLE' && filled($filters['max_quantity'] ?? null)) {
+                $query->where('quantity', '<=', (float) $filters['max_quantity']);
+            }
         }
 
-        if (filled($filters['max_price'] ?? null)) {
-            $maxPrice = (float) $filters['max_price'];
-            $query->where(function ($priceQuery) use ($maxPrice): void {
-                $priceQuery->where(function ($q) use ($maxPrice): void {
-                    $q->where('pricing_type', PricingType::PER_HEAD)
-                        ->where('price_per_head', '<=', $maxPrice);
-                })->orWhere(function ($q) use ($maxPrice): void {
-                    $q->where('pricing_type', PricingType::PER_KILO)
-                        ->where('price_per_kilo', '<=', $maxPrice);
-                });
-            });
+        $promotionPricing->filterListingsByCurrentPrice(
+            $query,
+            isset($filters['min_price']) ? (float) $filters['min_price'] : null,
+            isset($filters['max_price']) ? (float) $filters['max_price'] : null,
+            $filters['pricing_type'] ?? null,
+        );
+
+        $nearby = isset($filters['near_lat'], $filters['near_lng']);
+        if ($nearby) {
+            $latitude = (float) $filters['near_lat'];
+            $longitude = (float) $filters['near_lng'];
+            $query->join('seller_profiles as nearby_seller_profile', 'nearby_seller_profile.user_id', '=', 'livestock_listings.seller_id')
+                ->where('nearby_seller_profile.pickup_location_confirmed', true)
+                ->whereNull('nearby_seller_profile.deleted_at')
+                ->whereBetween('nearby_seller_profile.latitude', [-90, 90])
+                ->whereBetween('nearby_seller_profile.longitude', [-180, 180])
+                ->where(function ($locationQuery): void {
+                    $locationQuery->where('nearby_seller_profile.latitude', '!=', 0)
+                        ->orWhere('nearby_seller_profile.longitude', '!=', 0);
+                })
+                ->orderByRaw(
+                    '(2 - 2 * (SIN(RADIANS(?)) * SIN(RADIANS(nearby_seller_profile.latitude)) '
+                    .' + COS(RADIANS(?)) * COS(RADIANS(nearby_seller_profile.latitude)) '
+                    .' * COS(RADIANS(nearby_seller_profile.longitude) - RADIANS(?)))) ASC',
+                    [$latitude, $latitude, $longitude],
+                );
         }
 
         $sort = strtolower((string) ($request->input('sort', 'newest')));
@@ -187,18 +234,72 @@ class ListingController extends Controller
         }
 
         match ($sort) {
-            'newest' => $query->orderByDesc('created_at')->orderByDesc('id'),
-            'oldest' => $query->orderBy('created_at')->orderBy('id'),
-            'price_asc' => $query->orderByRaw('COALESCE(price_per_head, price_per_kilo) ASC')->orderByDesc('id'),
-            'price_desc' => $query->orderByRaw('COALESCE(price_per_head, price_per_kilo) DESC')->orderByDesc('id'),
-            'popular' => $query->orderByDesc('interests_count')->orderByDesc('created_at')->orderByDesc('id'),
+            'newest' => $query->orderByDesc('livestock_listings.created_at')->orderByDesc('livestock_listings.id'),
+            'oldest' => $query->orderBy('livestock_listings.created_at')->orderBy('livestock_listings.id'),
+            'price_asc' => $query->orderByRaw('COALESCE(livestock_listings.price_per_head, livestock_listings.price_per_kilo) ASC')->orderByDesc('livestock_listings.id'),
+            'price_desc' => $query->orderByRaw('COALESCE(livestock_listings.price_per_head, livestock_listings.price_per_kilo) DESC')->orderByDesc('livestock_listings.id'),
+            'popular' => $query->orderByDesc('interests_count')->orderByDesc('livestock_listings.created_at')->orderByDesc('livestock_listings.id'),
         };
 
-        $listings = $query->paginate((int) ($filters['per_page'] ?? 15))->appends($request->query());
+        $listings = $query->paginate((int) ($filters['per_page'] ?? 15))->appends($request->except(['near_lat', 'near_lng']));
         $this->attachSellerPublicProfiles($listings->getCollection());
         $promotionPricing->attach($listings->getCollection());
 
         return response()->json($listings);
+    }
+
+    public function deliveryEstimates(Request $request, DeliveryDistanceService $deliveryDistance): JsonResponse
+    {
+        abort_unless($request->user()?->role === Role::BUYER, 403);
+        $input = $request->validate([
+            'address_id' => ['required', 'integer', 'min:1'],
+            'listing_ids' => ['required', 'array', 'min:1', 'max:80'],
+            'listing_ids.*' => ['required', 'integer', 'distinct', 'min:1'],
+        ]);
+        $address = BuyerAddress::query()
+            ->where('user_id', $request->user()->id)
+            ->whereKey($input['address_id'])
+            ->firstOrFail();
+
+        $buyerLocation = [
+            'latitude' => $address->latitude,
+            'longitude' => $address->longitude,
+        ];
+        abort_unless(
+            is_numeric($buyerLocation['latitude'])
+                && is_numeric($buyerLocation['longitude'])
+                && is_finite((float) $buyerLocation['latitude'])
+                && is_finite((float) $buyerLocation['longitude'])
+                && abs((float) $buyerLocation['latitude']) <= 90
+                && abs((float) $buyerLocation['longitude']) <= 180
+                && ((float) $buyerLocation['latitude'] !== 0.0 || (float) $buyerLocation['longitude'] !== 0.0),
+            422,
+            'Your saved delivery address needs a valid map pin before a road estimate can be shown.',
+        );
+
+        $listings = LivestockListing::query()
+            ->whereIn('id', $input['listing_ids'])
+            ->where('status', ListingStatus::ACTIVE)
+            ->with('seller.sellerProfile:user_id,pickup_location_confirmed,latitude,longitude')
+            ->get();
+        $origins = [];
+        foreach ($listings as $listing) {
+            $profile = $listing->seller?->sellerProfile;
+            if ($profile?->pickup_location_confirmed) {
+                $origins[$listing->id] = [
+                    'latitude' => $profile->latitude,
+                    'longitude' => $profile->longitude,
+                ];
+            }
+        }
+
+        $routes = $deliveryDistance->calculateMany($origins, $buyerLocation);
+        $estimates = [];
+        foreach ($input['listing_ids'] as $listingId) {
+            $estimates[$listingId] = $routes[$listingId] ?? null;
+        }
+
+        return response()->json(['estimates' => $estimates]);
     }
 
     public function show(LivestockListing $listing, SystemSettingsService $settings, PromotionPricingService $promotionPricing): JsonResponse
@@ -210,9 +311,14 @@ class ListingController extends Controller
             abort(404);
         }
 
-        $listing->load(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status']);
+        $listing = LivestockListing::query()
+            ->withMarketplaceMetrics()
+            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->whereKey($listing->id)
+            ->firstOrFail();
         $related = LivestockListing::query()
-            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status'])
+            ->withMarketplaceMetrics()
+            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
             ->where('status', ListingStatus::ACTIVE)
             ->where('category_id', $listing->category_id)
             ->whereKeyNot($listing->id)
@@ -265,6 +371,7 @@ class ListingController extends Controller
     private function attachSellerPublicProfiles(Collection $listings): void
     {
         foreach ($listings as $listing) {
+            $listing->normalizeMarketplaceMetrics();
             $seller = $listing->seller;
             if (! $seller) {
                 continue;
@@ -273,6 +380,7 @@ class ListingController extends Controller
             $seller->setAttribute('shop_name', filled($profile?->shop_name) ? $profile->shop_name : $profile?->business_name);
             $seller->setAttribute('shop_image_url', $profile?->shop_image_path ? Storage::disk('public')->url($profile->shop_image_path) : null);
             $seller->setAttribute('is_verified', $profile?->verification_status === 'VERIFIED');
+            $listing->setAttribute('public_pickup_location', $profile?->publicPickupLocation());
             $seller->unsetRelation('sellerProfile');
         }
     }

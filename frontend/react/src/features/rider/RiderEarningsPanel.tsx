@@ -1,6 +1,7 @@
 import React from 'react';
 import api from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
 
 type RiderEarning = {
     id: number;
@@ -77,7 +78,7 @@ export function RiderEarningsPanel() {
                         <td>{earning.payout ? money(earning.payout.amount_cents) : '—'}</td>
                         <td>{earning.payout?.paid_at ? new Date(earning.payout.paid_at).toLocaleString() : '—'}</td>
                         <td>{earning.payout?.destination_masked ? <>{earning.payout.destination_masked.institution}<small>{earning.payout.destination_masked.identifier ?? 'Masked details unavailable'}</small></> : '—'}</td>
-                        <td>{earning.payout?.receipt_url ? <a href={earning.payout.receipt_url} target="_blank" rel="noreferrer">View receipt</a> : earning.payout?.status === 'PAID' ? 'Not available' : '—'}</td>
+                        <td>{earning.payout?.receipt_url ? <PrivateFileViewer url={earning.payout.receipt_url} fileName={`farmgate-rider-payout-receipt-${earning.payout.payout_reference}`} title="Rider payout receipt" /> : earning.payout?.status === 'PAID' ? 'Not available' : '—'}</td>
                         <td>{earning.delivery.delivery_verified_at ? new Date(earning.delivery.delivery_verified_at).toLocaleString() : '—'}</td>
                     </tr>)}
                 </tbody></table></div>}

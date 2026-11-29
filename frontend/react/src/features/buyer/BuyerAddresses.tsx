@@ -3,6 +3,8 @@ import api from '../../lib/api';
 import { confirmAction, showError, showSuccess } from '../../lib/alerts';
 import { LocationMap } from '../../shared/components/LocationMap';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
+import { useFormValidation } from '../../shared/hooks/useFormValidation';
+import { numericalRange, philippineMobileNumber, required } from '../../shared/validation';
 
 type BuyerAddress = {
     id: number;
@@ -70,6 +72,26 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
     const [locationSearch, setLocationSearch] = React.useState('');
     const [searching, setSearching] = React.useState(false);
     const [locating, setLocating] = React.useState(false);
+    const formRef = React.useRef<HTMLFormElement>(null);
+    const validation = useFormValidation(form, {
+        rules: {
+            label: (value) => required(value, 'Address label'),
+            recipient_name: (value) => required(value, 'Recipient name'),
+            phone_number: philippineMobileNumber,
+            province: (value) => required(value, 'Province'),
+            city_municipality: (value) => required(value, 'City/Municipality'),
+            barangay: (value) => required(value, 'Barangay'),
+            postal_code: (value) => required(value, 'Postal code'),
+            street_address: (value) => required(value, 'Street address'),
+            latitude: (value) => numericalRange(String(value), 'Latitude', -90, 90),
+            longitude: (value) => numericalRange(String(value), 'Longitude', -180, 180),
+        },
+        formRef,
+        dependencies: {
+            province: ['city_municipality', 'postal_code'],
+            city_municipality: ['postal_code'],
+        },
+    });
 
     const loadAddresses = React.useEffectEvent(async () => {
         setLoading(true);
@@ -95,6 +117,7 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
         setLocationSearch('');
         setError('');
         setNotice('');
+        validation.resetValidation();
         setModalOpen(true);
     }
 
@@ -104,14 +127,19 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
         setLocationSearch('');
         setError('');
         setNotice('');
+        validation.resetValidation();
         setModalOpen(true);
     }
 
     function updateField<K extends keyof AddressForm>(key: K, value: AddressForm[K]) {
+        validation.markFieldChanged(key);
         setForm((current) => ({ ...current, [key]: value }));
     }
 
     function updateProvince(province: string) {
+        validation.markFieldChanged('province');
+        validation.markFieldChanged('city_municipality');
+        validation.markFieldChanged('postal_code');
         setForm((current) => ({
             ...current,
             province,
@@ -121,6 +149,8 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
     }
 
     function updateCity(city: string) {
+        validation.markFieldChanged('city_municipality');
+        validation.markFieldChanged('postal_code');
         setForm((current) => ({ ...current, city_municipality: city, postal_code: postalCodes[city] ?? current.postal_code }));
     }
 
@@ -179,20 +209,29 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
 
     async function saveAddress(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (!validation.validateForm().isValid) return;
+        const submittedValues = { ...form };
         setSaving(true);
         setError('');
         setNotice('');
         try {
             const url = editingAddress ? `/api/buyer/addresses/${editingAddress.id}` : '/api/buyer/addresses';
             await api.request({ method: editingAddress ? 'PUT' : 'POST', url, data: form });
+            validation.resetValidation();
             setModalOpen(false);
             setNotice(editingAddress ? 'Address updated.' : 'Address saved.');
             showSuccess(editingAddress ? 'Address updated.' : 'Address saved.');
             await loadAddresses();
+            window.dispatchEvent(new Event('farmgate:buyer-addresses-updated'));
         } catch (requestError: any) {
-            const message = requestError.userMessage ?? requestError.response?.data?.message ?? 'The address could not be saved.';
-            setError(message);
-            showError(message);
+            const fallbackMessage = requestError.userMessage ?? requestError.response?.data?.message ?? 'The address could not be saved.';
+            const appliedErrors = validation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                submittedValues,
+                fallbackMessage,
+            );
+            setError(appliedErrors.formMessage ?? '');
+            if (appliedErrors.formMessage) showError(appliedErrors.formMessage);
         } finally {
             setSaving(false);
         }
@@ -208,6 +247,7 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
             setNotice('Address deleted.');
             showSuccess('Address deleted.');
             await loadAddresses();
+            window.dispatchEvent(new Event('farmgate:buyer-addresses-updated'));
         } catch (requestError: any) {
             const message = requestError.userMessage ?? 'The address could not be deleted.';
             setError(message);
@@ -223,6 +263,7 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
             setNotice(`${address.label} is now your default address.`);
             showSuccess(`${address.label} is now your default address.`);
             await loadAddresses();
+            window.dispatchEvent(new Event('farmgate:buyer-addresses-updated'));
         } catch (requestError: any) {
             const message = requestError.userMessage ?? 'The default address could not be changed.';
             setError(message);
@@ -245,24 +286,28 @@ export function BuyerAddresses({ onError }: { onError: (message: string) => void
         {modalOpen && <div className="buyer-address-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModalOpen(false); }}>
             <section className="buyer-address-modal" role="dialog" aria-modal="true" aria-labelledby="buyer-address-modal-title">
                 <header className="buyer-address-modal-heading"><div><p className="eyebrow">Delivery destination</p><h2 id="buyer-address-modal-title">{editingAddress ? 'Edit address' : 'Add new address'}</h2></div><button type="button" aria-label="Close address form" onClick={() => setModalOpen(false)}>×</button></header>
-                <form onSubmit={saveAddress}>
+                <form ref={formRef} noValidate onSubmit={saveAddress}>
                     <div className="buyer-address-form-grid">
                         <div className="buyer-address-fields">
-                            <label>Address label<input value={form.label} onChange={(event) => updateField('label', event.target.value)} placeholder="e.g. Home, Work, Family" maxLength={80} required /><small>Give this address a memorable name.</small></label>
-                            <label>Recipient name<input value={form.recipient_name} onChange={(event) => updateField('recipient_name', event.target.value)} placeholder="Full name of the person receiving the order" maxLength={120} required /></label>
-                            <label>Phone number<input value={form.phone_number} onChange={(event) => updateField('phone_number', event.target.value)} placeholder="09XXXXXXXXX or +639XXXXXXXXX" inputMode="tel" maxLength={30} required /></label>
+                            <label>Address label<input name="label" value={form.label} onChange={(event) => updateField('label', event.target.value)} placeholder="e.g. Home, Work, Family" maxLength={80} required aria-invalid={Boolean(validation.errors.label)} aria-describedby={validation.errors.label ? 'buyer-address-label-error' : undefined} />{validation.errors.label && <span id="buyer-address-label-error" className="field-error" role="status">{validation.errors.label}</span>}<small>Give this address a memorable name.</small></label>
+                            <label>Recipient name<input name="recipient_name" value={form.recipient_name} onChange={(event) => updateField('recipient_name', event.target.value)} placeholder="Full name of the person receiving the order" maxLength={120} required aria-invalid={Boolean(validation.errors.recipient_name)} aria-describedby={validation.errors.recipient_name ? 'buyer-address-recipient-error' : undefined} />{validation.errors.recipient_name && <span id="buyer-address-recipient-error" className="field-error" role="status">{validation.errors.recipient_name}</span>}</label>
+                            <label>Phone number<input name="phone_number" value={form.phone_number} onChange={(event) => updateField('phone_number', event.target.value)} placeholder="09XXXXXXXXX or +639XXXXXXXXX" inputMode="tel" maxLength={30} required aria-invalid={Boolean(validation.errors.phone_number)} aria-describedby={validation.errors.phone_number ? 'buyer-address-phone-error' : undefined} />{validation.errors.phone_number && <span id="buyer-address-phone-error" className="field-error" role="status">{validation.errors.phone_number}</span>}</label>
                             <section className="buyer-address-section"><h3>Address details</h3>
-                                <label>Province<select value={form.province} onChange={(event) => updateProvince(event.target.value)} required>{provinceOptions.map((province) => <option key={province} value={province}>{province}</option>)}</select></label>
-                                {form.province === 'Oriental Mindoro' ? <label>City / Municipality<select value={form.city_municipality} onChange={(event) => updateCity(event.target.value)} required>{orientalMindoroCities.map((city) => <option key={city} value={city}>{city}</option>)}</select></label> : <label>City / Municipality<input value={form.city_municipality} onChange={(event) => updateField('city_municipality', event.target.value)} maxLength={120} required /></label>}
-                                <label>Barangay<input value={form.barangay} onChange={(event) => updateField('barangay', event.target.value)} placeholder="Barangay" maxLength={120} required /></label>
-                                <label>Postal code<input value={form.postal_code} onChange={(event) => updateField('postal_code', event.target.value)} placeholder="Postal code" maxLength={12} required /></label>
-                                <label>Street address<input value={form.street_address} onChange={(event) => updateField('street_address', event.target.value)} placeholder="House number, street name, subdivision" maxLength={255} required /></label>
-                                <label>Additional info <span>(optional)</span><input value={form.address_line2 ?? ''} onChange={(event) => updateField('address_line2', event.target.value)} placeholder="Barangay, landmark, building name" maxLength={255} /></label>
-                                <label>Delivery notes <span>(optional)</span><textarea value={form.delivery_notes ?? ''} onChange={(event) => updateField('delivery_notes', event.target.value)} placeholder="Gate code, nearby landmark, or delivery instructions" rows={3} maxLength={1000} /></label>
+                                <label>Province<select name="province" value={form.province} onChange={(event) => updateProvince(event.target.value)} required aria-invalid={Boolean(validation.errors.province)} aria-describedby={validation.errors.province ? 'buyer-address-province-error' : undefined}>{provinceOptions.map((province) => <option key={province} value={province}>{province}</option>)}</select>{validation.errors.province && <span id="buyer-address-province-error" className="field-error" role="status">{validation.errors.province}</span>}</label>
+                                {form.province === 'Oriental Mindoro' ? <label>City / Municipality<select name="city_municipality" value={form.city_municipality} onChange={(event) => updateCity(event.target.value)} required aria-invalid={Boolean(validation.errors.city_municipality)} aria-describedby={validation.errors.city_municipality ? 'buyer-address-city-error' : undefined}>{orientalMindoroCities.map((city) => <option key={city} value={city}>{city}</option>)}</select>{validation.errors.city_municipality && <span id="buyer-address-city-error" className="field-error" role="status">{validation.errors.city_municipality}</span>}</label> : <label>City / Municipality<input name="city_municipality" value={form.city_municipality} onChange={(event) => updateField('city_municipality', event.target.value)} maxLength={120} required aria-invalid={Boolean(validation.errors.city_municipality)} aria-describedby={validation.errors.city_municipality ? 'buyer-address-city-error' : undefined} />{validation.errors.city_municipality && <span id="buyer-address-city-error" className="field-error" role="status">{validation.errors.city_municipality}</span>}</label>}
+                                <label>Barangay<input name="barangay" value={form.barangay} onChange={(event) => updateField('barangay', event.target.value)} placeholder="Barangay" maxLength={120} required aria-invalid={Boolean(validation.errors.barangay)} aria-describedby={validation.errors.barangay ? 'buyer-address-barangay-error' : undefined} />{validation.errors.barangay && <span id="buyer-address-barangay-error" className="field-error" role="status">{validation.errors.barangay}</span>}</label>
+                                <label>Postal code<input name="postal_code" value={form.postal_code} onChange={(event) => updateField('postal_code', event.target.value)} placeholder="Postal code" maxLength={12} required aria-invalid={Boolean(validation.errors.postal_code)} aria-describedby={validation.errors.postal_code ? 'buyer-address-postal-error' : undefined} />{validation.errors.postal_code && <span id="buyer-address-postal-error" className="field-error" role="status">{validation.errors.postal_code}</span>}</label>
+                                <label>Street address<input name="street_address" value={form.street_address} onChange={(event) => updateField('street_address', event.target.value)} placeholder="House number, street name, subdivision" maxLength={255} required aria-invalid={Boolean(validation.errors.street_address)} aria-describedby={validation.errors.street_address ? 'buyer-address-street-error' : undefined} />{validation.errors.street_address && <span id="buyer-address-street-error" className="field-error" role="status">{validation.errors.street_address}</span>}</label>
+                                <label>Additional info <span>(optional)</span><input name="address_line2" value={form.address_line2 ?? ''} onChange={(event) => updateField('address_line2', event.target.value)} placeholder="Barangay, landmark, building name" maxLength={255} aria-invalid={Boolean(validation.errors.address_line2)} aria-describedby={validation.errors.address_line2 ? 'buyer-address-line2-error' : undefined} />{validation.errors.address_line2 && <span id="buyer-address-line2-error" className="field-error" role="status">{validation.errors.address_line2}</span>}</label>
+                                <label>Delivery notes <span>(optional)</span><textarea name="delivery_notes" value={form.delivery_notes ?? ''} onChange={(event) => updateField('delivery_notes', event.target.value)} placeholder="Gate code, nearby landmark, or delivery instructions" rows={3} maxLength={1000} aria-invalid={Boolean(validation.errors.delivery_notes)} aria-describedby={validation.errors.delivery_notes ? 'buyer-address-notes-error' : undefined} />{validation.errors.delivery_notes && <span id="buyer-address-notes-error" className="field-error" role="status">{validation.errors.delivery_notes}</span>}</label>
                             </section>
-                            <label className="buyer-address-default-toggle"><input type="checkbox" checked={form.is_default} onChange={(event) => updateField('is_default', event.target.checked)} /> Set as default address</label>
+                            <label className="buyer-address-default-toggle"><input name="is_default" type="checkbox" checked={form.is_default} onChange={(event) => updateField('is_default', event.target.checked)} /> Set as default address</label>
                         </div>
-                        <section className="buyer-address-map-section"><h3>Pin your location</h3><div className="buyer-address-search"><input value={locationSearch} onChange={(event) => setLocationSearch(event.target.value)} placeholder="Search street or landmark" aria-label="Search address on map" /><button type="button" disabled={searching} onClick={searchAddress}>{searching ? 'Searching...' : 'Search'}</button></div><LocationMap latitude={form.latitude} longitude={form.longitude} onChange={(latitude, longitude) => setForm((current) => ({ ...current, latitude, longitude }))} /><p className="buyer-address-map-help">Click the map or drag the pin to set your exact delivery location.</p><p className="buyer-address-coordinates">{form.latitude.toFixed(5)}, {form.longitude.toFixed(5)}</p><button type="button" className="buyer-address-locate" disabled={locating} onClick={useCurrentLocation}>{locating ? 'Locating...' : 'Use my location'}</button></section>
+                        <section className="buyer-address-map-section" data-validation-name="latitude" tabIndex={-1}><h3>Pin your location</h3><div className="buyer-address-search"><input value={locationSearch} onChange={(event) => setLocationSearch(event.target.value)} placeholder="Search street or landmark" aria-label="Search address on map" /><button type="button" disabled={searching} onClick={searchAddress}>{searching ? 'Searching...' : 'Search'}</button></div><LocationMap latitude={form.latitude} longitude={form.longitude} onChange={(latitude, longitude) => {
+                            validation.markFieldChanged('latitude');
+                            validation.markFieldChanged('longitude');
+                            setForm((current) => ({ ...current, latitude, longitude }));
+                        }} /><p className="buyer-address-map-help">Click the map or drag the pin to set your exact delivery location.</p><p className="buyer-address-coordinates">{form.latitude.toFixed(5)}, {form.longitude.toFixed(5)}</p>{(validation.errors.latitude || validation.errors.longitude) && <p className="field-error" role="status">{validation.errors.latitude ?? validation.errors.longitude}</p>}<button type="button" className="buyer-address-locate" data-validation-name="longitude" disabled={locating} onClick={useCurrentLocation}>{locating ? 'Locating...' : 'Use my location'}</button></section>
                     </div>
                     {error && <p className="buyer-address-form-error" role="alert">{error}</p>}
                     <footer className="buyer-address-modal-footer"><button type="button" className="secondary" onClick={() => setModalOpen(false)}>Cancel</button><button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save address'}</button></footer>

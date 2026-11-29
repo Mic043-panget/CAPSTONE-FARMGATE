@@ -31,6 +31,7 @@ class PublicSellerShopController extends Controller
         ]);
         $expirationDays = max(0, $settings->getInt('listing_expiration_days'));
         $listings = LivestockListing::query()
+            ->withMarketplaceMetrics()
             ->with(['category:id,name,slug', 'images:id,listing_id,url,alt_text'])
             ->where('seller_id', $seller->id)
             ->where('status', ListingStatus::ACTIVE)
@@ -128,7 +129,15 @@ class PublicSellerShopController extends Controller
             'shop_name',
             'shop_image_path',
             'verification_status',
+            'pickup_location_confirmed',
+            'pickup_barangay',
+            'pickup_city_municipality',
+            'pickup_province',
         ]);
+        foreach ($listings->getCollection() as $listing) {
+            $listing->normalizeMarketplaceMetrics();
+            $listing->setAttribute('public_pickup_location', $profile?->publicPickupLocation());
+        }
         $categories = LivestockListing::query()
             ->join('categories', 'categories.id', '=', 'livestock_listings.category_id')
             ->where('livestock_listings.seller_id', $seller->id)

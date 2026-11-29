@@ -767,7 +767,7 @@ class RiderPayoutController extends Controller
         abort_unless($payout->status === 'PAID' && filled($payout->receipt_path), 404, 'Private payout receipt is unavailable.');
         $disk = Storage::disk('delivery_proofs');
         $previewPath = app(ImageUploadService::class)->previewPath($payout->receipt_path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $request->boolean('original') && $disk->exists($previewPath);
         $path = $usePreview ? $previewPath : $payout->receipt_path;
         abort_unless($disk->exists($path), 404, 'Private payout receipt could not be found.');
 

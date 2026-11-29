@@ -6,6 +6,7 @@ import { SettingsCategoryIcon } from '../shared/SettingsCategoryIcon';
 import { RiderSetupGuide } from './RiderSetupGuide';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { compressProfileImage } from '../../shared/imageCompression';
 
 type SettingsTab = 'profile' | 'password' | 'delivery' | 'vehicle' | 'payout' | 'notifications' | 'location';
 type PayoutMethod = { method_type: 'BANK' | 'GCASH'; status: string };
@@ -319,10 +320,18 @@ export function RiderAccountSettings({ user, onUserUpdated, onError, onReviewTut
             return;
         }
         if (!await confirmAction({ title: 'Update your profile photo?', text: 'The new image will appear on your FarmGate account.', confirmText: 'Update photo' })) return;
-        setPhotoCandidate(file);
-        const formData = new FormData();
-        formData.append('photo', file);
         setPhotoBusy(true);
+        let optimizedFile: File;
+        try {
+            optimizedFile = await compressProfileImage(file);
+        } catch (compressionError: any) {
+            onError(compressionError?.message ?? 'The profile photo could not be compressed.');
+            setPhotoBusy(false);
+            return;
+        }
+        setPhotoCandidate(optimizedFile);
+        const formData = new FormData();
+        formData.append('photo', optimizedFile);
         try {
             await initializeCsrf();
             const response = await api.post<{ user: User }>('/api/profile/photo', formData);

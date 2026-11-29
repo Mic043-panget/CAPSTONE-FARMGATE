@@ -233,6 +233,25 @@ class AuthenticationTest extends TestCase
         $publicDisk->assertMissing($photoPath);
     }
 
+    public function test_seller_can_upload_and_remove_a_profile_photo(): void
+    {
+        Storage::fake('public');
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+
+        $this->actingAs($seller)->postJson('/api/profile/photo', [
+            'photo' => UploadedFile::fake()->image('seller-profile.png'),
+        ])->assertOk()->assertJsonPath('user.role', Role::SELLER->value);
+
+        $photoPath = $seller->fresh()->profile_photo_path;
+        $this->assertNotNull($photoPath);
+        Storage::disk('public')->assertExists($photoPath);
+
+        $this->actingAs($seller)->deleteJson('/api/profile/photo')
+            ->assertOk()
+            ->assertJsonPath('user.profile_photo_url', null);
+        Storage::disk('public')->assertMissing($photoPath);
+    }
+
     public function test_verified_google_callback_creates_and_authenticates_a_buyer(): void
     {
         config([

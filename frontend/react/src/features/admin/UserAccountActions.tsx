@@ -1,4 +1,5 @@
 import React from 'react';
+import { ViewDetailsAction } from '../../shared/components/Button';
 import api from '../../lib/api';
 import { WorkspaceBannerArtwork } from '../shared/WorkspaceBannerArtwork';
 import { FarmgateDetailDialog } from '../shared/FarmgateDetailDialog';
@@ -36,15 +37,11 @@ export function UserAccountActions({ user, onError, onRefresh }: {
     const [loadingHistory, setLoadingHistory] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
     const [message, setMessage] = React.useState('');
-    const [menuOpen, setMenuOpen] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+    const detailsTriggerRef = React.useRef<HTMLButtonElement | null>(null);
     const closeRef = React.useRef<HTMLButtonElement>(null);
     const modalRef = React.useRef<HTMLElement>(null);
-    const menuId = React.useId();
-    const menuContainerRef = React.useRef<HTMLDivElement>(null);
-    const menuRef = React.useRef<HTMLDivElement>(null);
-    const menuButtonRef = React.useRef<HTMLButtonElement>(null);
 
     React.useEffect(() => {
         if (!mode) return undefined;
@@ -77,58 +74,11 @@ export function UserAccountActions({ user, onError, onRefresh }: {
         };
     }, [mode, saving]);
 
-    React.useEffect(() => {
-        if (!menuOpen) return undefined;
-        const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-        const focusFirstItem = window.requestAnimationFrame(() => items()[0]?.focus());
-        const handlePointerDown = (event: PointerEvent) => {
-            if (!menuContainerRef.current?.contains(event.target as Node)) setMenuOpen(false);
-        };
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                setMenuOpen(false);
-                menuButtonRef.current?.focus();
-                return;
-            }
-            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-            const menuItems = items();
-            if (!menuItems.length) return;
-            event.preventDefault();
-            const currentIndex = menuItems.indexOf(document.activeElement as HTMLButtonElement);
-            const nextIndex = event.key === 'Home'
-                ? 0
-                : event.key === 'End'
-                    ? menuItems.length - 1
-                    : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + menuItems.length) % menuItems.length;
-            menuItems[nextIndex].focus();
-        };
-        document.addEventListener('pointerdown', handlePointerDown);
-        document.addEventListener('keydown', handleKeyDown);
-        return () => {
-            window.cancelAnimationFrame(focusFirstItem);
-            document.removeEventListener('pointerdown', handlePointerDown);
-            document.removeEventListener('keydown', handleKeyDown);
-        };
-    }, [menuOpen]);
-
     function openAction(action: ActionMode, trigger: HTMLButtonElement) {
-        setMenuOpen(false);
         triggerRef.current = trigger;
         setReason('');
         setMessage('');
         setMode(action);
-    }
-
-    function openMenuAction(action: ActionMode, menuItem: HTMLButtonElement) {
-        const trigger = menuButtonRef.current ?? menuItem;
-        if (action === 'history') {
-            setMenuOpen(false);
-            setMessage('');
-            void openHistory(trigger);
-            return;
-        }
-        openAction(action, trigger);
     }
 
     function closeModal() {
@@ -137,7 +87,6 @@ export function UserAccountActions({ user, onError, onRefresh }: {
     }
 
     async function openHistory(trigger: HTMLButtonElement) {
-        setMenuOpen(false);
         triggerRef.current = trigger;
         setMode('history');
         setLoadingHistory(true);
@@ -210,33 +159,16 @@ export function UserAccountActions({ user, onError, onRefresh }: {
                     <button type="button" className="user-account-record-violation" onClick={(event) => openAction('violation', event.currentTarget)}>Record violation</button>
                     <button type="button" className="user-account-status-action user-account-deactivate" onClick={(event) => openAction('deactivate', event.currentTarget)}>Deactivate</button>
                 </>}
-            <div className="user-account-more" ref={menuContainerRef}>
-                <button
-                    ref={menuButtonRef}
-                    className="user-account-more-trigger"
-                    type="button"
-                    aria-label={`More details for ${user.name}`}
-                    aria-haspopup="menu"
-                    aria-expanded={menuOpen}
-                    aria-controls={menuOpen ? menuId : undefined}
-                    onClick={() => setMenuOpen((open) => !open)}
-                    onKeyDown={(event) => {
-                        if (event.key === 'ArrowDown') {
-                            event.preventDefault();
-                            setMenuOpen(true);
-                        }
+            <div className="user-account-details-action">
+                <ViewDetailsAction
+                    contextLabel={`account ${user.name}`}
+                    hasPopup="dialog"
+                    iconVariant="eye"
+                    onClick={(event) => {
+                        detailsTriggerRef.current = event.currentTarget;
+                        setDetailsOpen(true);
                     }}
-                >
-                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
-                </button>
-                {menuOpen && <div ref={menuRef} id={menuId} className="user-account-more-menu" role="menu" aria-label={`More actions for ${user.name}`} onBlur={(event) => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false);
-                }}>
-                    <button type="button" role="menuitem" tabIndex={0} onClick={() => { setMenuOpen(false); setDetailsOpen(true); }}>View full details</button>
-                    <button type="button" role="menuitem" tabIndex={-1} onClick={(event) => openMenuAction('history', event.currentTarget)}>Violation history</button>
-                    {!user.deleted_at && <button type="button" role="menuitem" tabIndex={-1} onClick={(event) => openMenuAction('violation', event.currentTarget)}>Record violation</button>}
-                    <button type="button" role="menuitem" tabIndex={-1} onClick={(event) => openMenuAction(user.deleted_at ? 'reactivate' : 'deactivate', event.currentTarget)}>{user.deleted_at ? 'Reactivate account' : 'Deactivate account'}</button>
-                </div>}
+                />
             </div>
         </div>
         {detailsOpen && <FarmgateDetailDialog
@@ -245,7 +177,7 @@ export function UserAccountActions({ user, onError, onRefresh }: {
             description={user.email}
             onClose={() => {
                 setDetailsOpen(false);
-                window.requestAnimationFrame(() => menuButtonRef.current?.focus());
+                window.requestAnimationFrame(() => detailsTriggerRef.current?.focus());
             }}
             className="user-account-details-dialog"
             contentClassName="user-account-details-content"

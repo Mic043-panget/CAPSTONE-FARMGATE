@@ -2,6 +2,7 @@ import React from 'react';
 import { getApps, initializeApp } from 'firebase/app';
 import { deleteToken, getMessaging, getToken, isSupported } from 'firebase/messaging';
 import api from '../../lib/api';
+import { showError, showSuccess } from '../../lib/alerts';
 
 type FirebaseWebConfig = {
     apiKey: string;
@@ -60,15 +61,16 @@ export function useDeviceNotificationSettings(): DeviceNotificationSettingsState
                     vapidKey: data.vapid_key,
                     serviceWorkerRegistration: registration,
                 });
-                if (!token) return;
+                if (!token) throw new Error('Device registration returned no token.');
                 await api.post('/api/notifications/push-subscriptions', { provider: 'fcm', token });
                 if (active) {
                     setPushToken(token);
                     setPushSubscribed(true);
+                    setPushMessage('');
                 }
             })
             .catch((requestError: { userMessage?: string }) => {
-                if (active) setPushMessage(requestError.userMessage ?? 'Device notification settings could not be loaded.');
+                if (active) setPushMessage(requestError.userMessage ?? 'Device registration could not be completed.');
             });
 
         return () => { active = false; };
@@ -84,11 +86,18 @@ export function useDeviceNotificationSettings(): DeviceNotificationSettingsState
             return;
         }
         setPushBusy(true);
+        setBrowserPermissionMessage('');
+        setPushMessage('');
         try {
-            const permission = await window.Notification.requestPermission();
+            const permission = browserPermission === 'granted'
+                ? 'granted'
+                : await window.Notification.requestPermission();
             setBrowserPermission(permission);
             if (permission !== 'granted') {
-                setBrowserPermissionMessage('Device permission was not granted. Farmgate will keep in-app notifications and email available.');
+                setBrowserPermissionMessage(permission === 'denied'
+                    ? 'Permission is blocked. To enable device notifications, change Farmgate’s notification permission in your browser site settings.'
+                    : 'Permission was not granted. In-app notifications and email remain available.');
+                if (permission === 'denied') showError('Device notification permission is blocked in browser settings.');
                 return;
             }
 
@@ -101,11 +110,13 @@ export function useDeviceNotificationSettings(): DeviceNotificationSettingsState
             await api.post('/api/notifications/push-subscriptions', { provider: 'fcm', token });
             setPushToken(token);
             setPushSubscribed(true);
+            setPushMessage('');
             setBrowserPermissionMessage('Device notifications are enabled. Important updates can appear even when Farmgate is closed.');
-        } catch (requestError) {
-            setBrowserPermissionMessage(requestError instanceof Error
-                ? `Device notifications could not be enabled: ${requestError.message}`
-                : 'Device notifications could not be enabled. In-app notifications and email remain available.');
+            showSuccess('Device notifications have been enabled.');
+        } catch {
+            setPushMessage('Device registration failed. Try again to enable notifications.');
+            setBrowserPermissionMessage('Device notifications could not be enabled. In-app notifications and email remain available.');
+            showError('Device notifications could not be enabled. Please try again.');
         } finally {
             setPushBusy(false);
         }
@@ -124,11 +135,12 @@ export function useDeviceNotificationSettings(): DeviceNotificationSettingsState
             }
             setPushToken(null);
             setPushSubscribed(false);
+            setPushMessage('');
             setBrowserPermissionMessage('Device notifications are disabled for this browser. In-app notifications and email remain available.');
-        } catch (requestError) {
-            setBrowserPermissionMessage(requestError instanceof Error
-                ? `Device notifications could not be disabled: ${requestError.message}`
-                : 'Device notification settings could not be updated.');
+            showSuccess('Device notifications have been disabled on this browser.');
+        } catch {
+            setBrowserPermissionMessage('Device notification settings could not be updated. Please try again.');
+            showError('Device notifications could not be disabled. Please try again.');
         } finally {
             setPushBusy(false);
         }
@@ -156,27 +168,55 @@ export function NotificationDeviceSettingsControls({
     enableBrowserNotifications,
     disableDeviceNotifications,
 }: DeviceNotificationSettingsState) {
-    const message = browserPermissionMessage || pushMessage || (browserPermission === 'unsupported' || !('serviceWorker' in navigator) || !('PushManager' in window)
-        ? 'Device notifications are unavailable on this browser or device. In-app notifications and email remain available.'
-        : browserPermission === 'denied'
-            ? 'Device notification permission is blocked in browser settings. In-app notifications and email remain available.'
-            : pushConfig?.enabled === false || !pushConfig?.firebase || !pushConfig?.vapid_key
-                ? 'Device notifications are not configured on this Farmgate server. In-app notifications and email remain available.'
-                : 'Allow browser permission to receive important updates on this device, even when Farmgate is closed.');
+    const browserSupportsPush = browserPermission !== 'unsupported'
+        && typeof window !== 'undefined'
+        && 'serviceWorker' in navigator
+        && 'PushManager' in window
+        && window.isSecureContext;
+    const configured = Boolean(pushConfig?.enabled && pushConfig.firebase && pushConfig.vapid_key);
+    const enabled = configured && browserPermission === 'granted' && pushSubscribed;
+    const status = !browserSupportsPush ? 'Unsupported browser'
+        : browserPermission === 'denied' ? 'Permission blocked'
+            : pushBusy ? pushSubscribed ? 'Updating settings' : 'Registering device'
+                : !pushConfig ? pushMessage ? 'Settings unavailable' : 'Checking settings'
+                    : !configured ? 'Not configured'
+                        : enabled ? 'Enabled'
+                            : pushMessage ? 'Registration failed'
+                                : browserPermission === 'granted' ? 'Registering device'
+                                    : 'Permission required';
+    const message = browserPermissionMessage || pushMessage || (
+        !browserSupportsPush ? 'Device notifications are unavailable here. In-app notifications and email remain available.'
+            : browserPermission === 'denied' ? 'Permission is blocked. Change Farmgate’s notification permission in your browser site settings.'
+                : !pushConfig ? 'Checking device notification settings.'
+                    : !configured ? 'Device notifications are not configured on this server.'
+                        : enabled ? 'This browser is registered for device notifications.'
+                            : browserPermission === 'granted' ? 'Completing device registration.'
+                                : 'Allow browser permission to receive important updates on this device.'
+    );
+    const canEnable = browserSupportsPush
+        && browserPermission !== 'denied'
+        && configured
+        && !pushSubscribed;
 
-    return <div className="farmgate-notification-device">
-        <span className="farmgate-notification-device-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
-        </span>
-        <strong>{pushSubscribed ? 'Device notifications enabled' : 'Enable device notifications'}</strong>
-        <p aria-live="polite">{message}</p>
-        <div className="farmgate-notification-device-actions">
-            {!pushSubscribed && <button type="button" onClick={() => void enableBrowserNotifications()} disabled={pushBusy || !pushConfig || browserPermission === 'unsupported' || pushConfig?.enabled === false}>
-                {pushBusy ? 'Updating...' : 'Enable'}
-            </button>}
-            {pushSubscribed && <button type="button" onClick={() => void disableDeviceNotifications()} disabled={pushBusy}>{pushBusy ? 'Updating...' : 'Disable on this device'}</button>}
+    return <section className="farmgate-notification-device" aria-label="Device notifications">
+        <div className="farmgate-device-information">
+            <span className="farmgate-notification-device-icon farmgate-device-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+            </span>
+            <div className="farmgate-device-copy">
+                <div className="farmgate-device-heading">
+                    <strong>Device notifications</strong>
+                    <span className={`farmgate-device-status farmgate-device-status--${status.toLowerCase().replaceAll(' ', '-')}`} aria-live="polite">{status}</span>
+                </div>
+                <p aria-live="polite">{message}</p>
+            </div>
         </div>
-    </div>;
+        {(pushSubscribed || canEnable) && <div className="farmgate-notification-device-actions farmgate-device-actions">
+            {pushSubscribed
+                ? <button type="button" onClick={() => void disableDeviceNotifications()} disabled={pushBusy}>{pushBusy ? 'Updating…' : 'Disable on this device'}</button>
+                : <button type="button" onClick={() => void enableBrowserNotifications()} disabled={pushBusy}>{pushBusy ? 'Enabling…' : pushMessage && browserPermission === 'granted' ? 'Try again' : 'Enable'}</button>}
+        </div>}
+    </section>;
 }
 
 export function NotificationDeviceSettings() {

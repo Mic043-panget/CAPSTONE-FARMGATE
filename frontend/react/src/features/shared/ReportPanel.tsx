@@ -2,6 +2,7 @@ import React from 'react';
 import api from '../../lib/api';
 import type { ReportResponse, UserRole } from '../../shared/types';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { TabNav } from '../../shared/components/TabNav';
 import type { ChatReportContext } from './AIChatPage';
@@ -149,12 +150,6 @@ function ReportTypeIcon({ name }: { name: 'sales' | 'transactions' | 'users' | '
     </svg>;
 }
 
-function ReportDetailsArrow() {
-    return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M5 12h14m-6-6 6 6-6 6" />
-    </svg>;
-}
-
 export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector = false, preparedBy = 'Not provided', adminReportsPage = false, sellerReportsPage = false }: ReportPanelProps) {
     const reportTypes = role === 'ADMIN' ? ['sales', 'transactions', 'users', 'complaints'] : role === 'SELLER' ? ['sales', 'transactions', 'listings', 'deliveries'] : role === 'RIDER' ? ['deliveries'] : ['transactions', 'deliveries'];
     const [reportType, setReportType] = React.useState(reportTypes[0]);
@@ -183,7 +178,6 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
     const [reportSort, setReportSort] = React.useState('created_at');
     const [reportDirection, setReportDirection] = React.useState<'asc' | 'desc'>('desc');
     const [selectedReportRow, setSelectedReportRow] = React.useState<Record<string, any> | null>(null);
-    const [reportFiltersOpen, setReportFiltersOpen] = React.useState(true);
     const [adminOverview, setAdminOverview] = React.useState<AdminReportOverview | null>(null);
     const [adminComplaintTotal, setAdminComplaintTotal] = React.useState<number | null>(null);
     const [adminOverviewLoading, setAdminOverviewLoading] = React.useState(false);
@@ -345,21 +339,29 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
                 ? complaintStatuses
                 : reportType === 'users'
                     ? [['VERIFIED', 'Verified email'], ['UNVERIFIED', 'Unverified email']]
-                            : reportType === 'deliveries' && role === 'RIDER'
-                                ? [
-                                    ['PENDING_ASSIGNMENT', 'Pending assignment'],
-                                    ['SEARCHING_FOR_RIDER', 'Searching for rider'],
-                                    ['RIDER_OFFERED', 'Rider offered'],
-                                    ['RIDER_ACCEPTED', 'Rider accepted'],
-                                    ['PICKUP_PENDING', 'Pickup pending'],
-                                    ['PICKED_UP', 'Picked up'],
-                                    ['IN_TRANSIT', 'In transit'],
-                                    ['DELIVERED', 'Delivered'],
-                                    ['FAILED', 'Failed'],
-                                    ['CANCELLED', 'Cancelled'],
-                                    ['WAITING_FOR_RIDER', 'Waiting for rider'],
-                                ]
-                            : [];
+                    : reportType === 'deliveries' && role === 'RIDER'
+                        ? [
+                            ['PENDING_ASSIGNMENT', 'Pending assignment'],
+                            ['SEARCHING_FOR_RIDER', 'Searching for rider'],
+                            ['RIDER_OFFERED', 'Rider offered'],
+                            ['RIDER_ACCEPTED', 'Rider accepted'],
+                            ['PICKUP_PENDING', 'Pickup pending'],
+                            ['PICKED_UP', 'Picked up'],
+                            ['IN_TRANSIT', 'In transit'],
+                            ['DELIVERED', 'Delivered'],
+                            ['FAILED', 'Failed'],
+                            ['CANCELLED', 'Cancelled'],
+                            ['WAITING_FOR_RIDER', 'Waiting for rider'],
+                        ]
+                        : [];
+    const reportActiveFilterValues = [reportSearch.trim(), reportFrom, reportTo];
+    if (!isAdminReport) reportActiveFilterValues.push(reportStatus);
+    if (reportType === 'sales' || reportType === 'transactions') reportActiveFilterValues.push(paymentStatus, amountMin, amountMax);
+    if (isAdminReport && (reportType === 'sales' || reportType === 'transactions')) reportActiveFilterValues.push(orderStatus);
+    if (reportType === 'transactions') reportActiveFilterValues.push(paymentMethod);
+    if (reportType === 'users') reportActiveFilterValues.push(userRole, accountStatus);
+    if (reportType === 'complaints') reportActiveFilterValues.push(orderStatus, complaintType, resolutionStatus);
+    const reportActiveFilterCount = reportActiveFilterValues.filter(Boolean).length;
     const reportSortOptions = reportType === 'sales' || reportType === 'transactions'
         ? [
             ['created_at:desc', 'Newest first'],
@@ -911,16 +913,28 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
                 </button>)}
             </nav>
             : <TabNav label="Report type" value={reportType} onChange={changeReportType} options={reportTypes.map((type) => ({ value: type, label: type[0].toUpperCase() + type.slice(1) }))} />)}
-        <details className={workspaceReportStyle ? 'admin-report-filters' : undefined} open={workspaceReportStyle ? reportFiltersOpen : undefined}>
-            {workspaceReportStyle && <summary onClick={(event) => { event.preventDefault(); setReportFiltersOpen((open) => !open); }}><ReportTypeIcon name="filter" /><span>Filters</span><span className="report-filter-chevron" aria-hidden="true">⌄</span></summary>}
-            <div className={workspaceReportStyle ? 'admin-report-filter-content' : undefined}>
+        <div className={workspaceReportStyle ? 'admin-report-filters' : 'report-filter-panel'}>
+            <ExpandableFilters
+                className="admin-report-filter-content"
+                activeFilterCount={reportActiveFilterCount}
+                onReset={clearFilters}
+                toolbarContent={<label className="report-filter-search">
+                    <span className="sr-only">Search reports</span>
+                    <span className="report-filter-search-control">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="10.8" cy="10.8" r="6.3" />
+                            <path d="m15.4 15.4 5 5" />
+                        </svg>
+                        <input value={reportSearch} onChange={(event) => { setReportSearch(event.target.value); setPage(1); }} placeholder={role === 'RIDER' && reportType === 'deliveries' ? 'Order reference' : isAdminReport ? ({
+                            sales: 'Order or payment reference, buyer, seller',
+                            transactions: 'Order or payment reference, buyer, seller, method',
+                            users: 'Name, email, phone, role',
+                            complaints: 'Complaint/order reference, complainant, type',
+                        }[reportType] ?? 'Search records') : 'Search records'} />
+                    </span>
+                </label>}
+            >
         <div className={`report-controls${workspaceReportStyle ? ' admin-report-controls' : ''}`}>
-            <label>Search<input value={reportSearch} onChange={(event) => { setReportSearch(event.target.value); setPage(1); }} placeholder={role === 'RIDER' && reportType === 'deliveries' ? 'Order reference' : isAdminReport ? ({
-                sales: 'Order or payment reference, buyer, seller',
-                transactions: 'Order or payment reference, buyer, seller, method',
-                users: 'Name, email, phone, role',
-                complaints: 'Complaint/order reference, complainant, type',
-            }[reportType] ?? 'Search records') : 'Search records'} /></label>
             {!isAdminReport && statusOptions.length > 0 && <label>Status<select value={reportStatus} onChange={(event) => { setReportStatus(event.target.value); setPage(1); }}><option value="">All statuses</option>{statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
             {role !== 'ADMIN' && statusOptions.length === 0 && ['sales', 'transactions', 'listings', 'deliveries'].includes(reportType) && !(role === 'RIDER' && reportType === 'deliveries') && <label>Status<input value={reportStatus} onChange={(event) => { setReportStatus(event.target.value); setPage(1); }} placeholder="Any status" /></label>}
             {isAdminReport && <label>Date range<select value="" onChange={(event) => {
@@ -996,8 +1010,8 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
                 </div>
             </details>
         </>}
+            </ExpandableFilters>
         </div>
-        </details>
         {invalidDateRange && <p className="report-filter-error" role="alert">End date must be on or after the start date.</p>}
         {invalidAmountRange && <p className="report-filter-error" role="alert">Maximum amount must be at least the minimum amount.</p>}
         <div className={workspaceReportStyle ? 'admin-report-results-heading' : undefined}>
@@ -1029,7 +1043,7 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
                         <tbody>
                             {reportRows.map((row) => <tr key={row.id}>
                                 {tableColumns().map((column) => <td key={column.header}>{column.render(row)}</td>)}
-                                <td><ViewDetailsAction className="report-view-action" contextLabel={String(reportRowReference(row) || 'report record')} onClick={() => setSelectedReportRow(row)} /></td>
+                                <td><ViewDetailsAction contextLabel={String(reportRowReference(row) || 'report record')} onClick={() => setSelectedReportRow(row)} /></td>
                             </tr>)}
                         </tbody>
                     </table>
@@ -1041,7 +1055,7 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
                         return <article className="report-mobile-card" key={row.id}>
                             <div className="report-mobile-card-heading"><strong>{reportRowReference(row) ?? reportTitle}</strong></div>
                             <dl>{mobileColumns.map((column) => <div key={column.header}><dt>{column.header}</dt><dd>{column.render(row)}</dd></div>)}</dl>
-                            <ViewDetailsAction className="report-view-action" contextLabel={String(reportRowReference(row) || 'report record')} onClick={() => setSelectedReportRow(row)} trailingIcon={<ReportDetailsArrow />} />
+                            <ViewDetailsAction contextLabel={String(reportRowReference(row) || 'report record')} onClick={() => setSelectedReportRow(row)} />
                         </article>;
                     })}
                 </div>}

@@ -4,6 +4,7 @@ import api from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
 import { useAccessibleDialog } from '../../shared/hooks/useAccessibleDialog';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 
 type AuditChange = { field: string; old: unknown; new: unknown };
 type AuditRow = {
@@ -178,15 +179,18 @@ export function AuditHistory({ onError, preparedBy, initialAuditId, onInitialAud
             </div>
         </div>
         <section className="audit-filter-panel" aria-label="Audit filters">
-            <h3><svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h16l-6.2 7.2v5.3l-3.6 1.8v-7.1L4 5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/></svg>Filters</h3>
-            <div className="audit-filters">
-                <label>Search<input value={filters.search} onChange={(event) => updateFilter('search', event.target.value)} placeholder="Actor, action, entity type, or entity ID" /></label>
+            <ExpandableFilters
+                className="audit-filters"
+                toolbarContent={<label className="audit-filter-search">Search<input value={filters.search} onChange={(event) => updateFilter('search', event.target.value)} placeholder="Actor, action, entity type, or entity ID" /></label>}
+                activeFilterCount={Number(Boolean(filters.search.trim())) + Number(Boolean(filters.role)) + Number(Boolean(filters.database_action)) + Number(Boolean(filters.success)) + Number(Boolean(filters.date_from)) + Number(Boolean(filters.date_to))}
+                onReset={() => { setFilters({ search: '', role: '', database_action: '', success: '', date_from: '', date_to: '' }); setPage(1); }}
+            >
                 <label>Role<select value={filters.role} onChange={(event) => updateFilter('role', event.target.value)}>{roles.map((role) => <option key={role} value={role}>{role || 'All roles'}</option>)}</select></label>
                 <label>Database action<select value={filters.database_action} onChange={(event) => updateFilter('database_action', event.target.value)}>{databaseActions.map((action) => <option key={action} value={action}>{action || 'All changes'}</option>)}</select></label>
                 <label>Result<select value={filters.success} onChange={(event) => updateFilter('success', event.target.value)}><option value="">All results</option><option value="true">Success</option><option value="false">Failed</option></select></label>
                 <label>Date from<input type="date" value={filters.date_from} onChange={(event) => updateFilter('date_from', event.target.value)} /></label>
                 <label>Date to<input type="date" value={filters.date_to} onChange={(event) => updateFilter('date_to', event.target.value)} /></label>
-            </div>
+            </ExpandableFilters>
         </section>
         <section className="audit-results-panel" aria-label="Audit results" aria-busy={loading}>
             <div className="audit-mobile-tools">

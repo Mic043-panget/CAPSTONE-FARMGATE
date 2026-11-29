@@ -2,6 +2,9 @@ import React from 'react';
 import api from '../../lib/api';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { ViewDetailsAction } from '../../shared/components/Button';
 
 type Payout = {
     id: number;
@@ -227,7 +230,7 @@ export function SellerPayouts({ onError }: { onError: (message: string) => void 
                     </summary>
                     <div className="seller-payout-policy-content" id={`seller-payout-policy-content-${policy.id}`}>
                         <pre className="seller-payout-policy-text">{policy.policy_text}</pre>
-                        {policy.supporting_document_url && <a href={policy.supporting_document_url} target="_blank" rel="noreferrer">View supporting policy document</a>}
+                        {policy.supporting_document_url && <PrivateFileViewer url={policy.supporting_document_url} downloadUrl={policy.supporting_document_url} fileName={`farmgate-payout-policy-${policy.version}`} title="Supporting payout policy document" />}
                         {policy.acknowledged
                             ? <p role="status">Acknowledged{policy.acknowledged_at ? ` on ${new Date(policy.acknowledged_at).toLocaleString()}` : ''}.</p>
                             : <div className="seller-payout-policy-ack">
@@ -299,8 +302,12 @@ export function SellerPayouts({ onError }: { onError: (message: string) => void 
         </section>
         <section className="seller-payout-history" aria-labelledby="seller-payout-history-title">
             <div className="seller-work-heading"><div className="seller-payout-section-title"><span><PayoutIcon name="calendar" /></span><div><p className="eyebrow">Transfer records</p><h3 id="seller-payout-history-title">Payout history</h3></div></div></div>
-            <div className="seller-payout-history-controls">
-                <label className="seller-payout-search"><span><PayoutIcon name="search" />Search by order reference</span><input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search reference" /></label>
+            <ExpandableFilters
+                className="seller-payout-history-controls"
+                toolbarContent={<label className="seller-payout-search"><span><PayoutIcon name="search" />Search by order reference</span><input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search reference" /></label>}
+                activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(statusFilter))}
+                onReset={() => { setSearch(''); setStatusFilter(''); setPage(1); }}
+            >
                 <label><span><PayoutIcon name="filter" />Status</span><select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}>
                     <option value="">All statuses</option>
                     <option value="PENDING_SETUP">Pending setup</option><option value="PENDING">Pending</option><option value="PROCESSING">Processing</option><option value="FAILED">Failed</option><option value="PAID">Paid</option><option value="RETURNED">Returned</option><option value="DISPUTED">Disputed</option>
@@ -308,7 +315,7 @@ export function SellerPayouts({ onError }: { onError: (message: string) => void 
                 <label><span><PayoutIcon name="sort" />Sort by</span><select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}>
                     <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="amount_desc">Amount: high to low</option><option value="amount_asc">Amount: low to high</option>
                 </select></label>
-            </div>
+            </ExpandableFilters>
             {loading ? <LoadingSkeleton variant="list" count={3} label="Loading seller payout history" />
                 : payoutError ? <div className="seller-payout-error" role="alert"><p>{payoutError}</p><button className="seller-payout-details-button" type="button" onClick={() => setRetryCount((count) => count + 1)}>Retry</button></div>
                 : !payouts?.data.length ? <p className="seller-empty">{search || statusFilter ? 'No payouts match these filters.' : 'No payouts have been recorded for your account.'}</p>
@@ -323,16 +330,16 @@ export function SellerPayouts({ onError }: { onError: (message: string) => void 
                                     <td>PHP {(payout.amount_cents / 100).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                                     <td><span className="seller-payout-value-with-icon"><PayoutIcon name="bank" />{payout.method.replaceAll('_', ' ')}</span></td>
                                     <td><span className="seller-payout-status"><PayoutIcon name="shield" /><span className="status-pill" data-status={payout.status.toLowerCase()}>{payout.status === 'PAID' ? 'Externally marked paid' : payout.status === 'PROCESSING' ? 'Processing reported' : payout.status.replaceAll('_', ' ')}</span></span></td>
-                                    <td><button className="seller-payout-details-button" type="button" aria-expanded={expandedPayoutId === payout.id} onClick={() => setExpandedPayoutId(expandedPayoutId === payout.id ? null : payout.id)}>{expandedPayoutId === payout.id ? 'Hide details' : 'View details'}</button></td>
+                                    <td><ViewDetailsAction contextLabel={`payout ${payout.order?.order_reference ?? payout.id}`} expanded={expandedPayoutId === payout.id} controls={`seller-payout-details-${payout.id}`} onClick={() => setExpandedPayoutId(expandedPayoutId === payout.id ? null : payout.id)} /></td>
                                 </tr>
-                                {expandedPayoutId === payout.id && <tr className="seller-payout-detail-row"><td colSpan={6}>
+                                {expandedPayoutId === payout.id && <tr className="seller-payout-detail-row" id={`seller-payout-details-${payout.id}`}><td colSpan={6}>
                                     <div className="seller-payout-detail-grid">
                                         <p><strong>Order reference</strong><span>{payout.order?.order_reference ?? 'Not available'}</span></p>
                                         <p><strong>Recorded date</strong><span>{new Date(payout.created_at).toLocaleString()}</span></p>
                                         <p><strong>Status</strong><span>{payout.status.replaceAll('_', ' ')}</span></p>
                                         <p><strong>External transfer date</strong><span>{payout.paid_at ? new Date(payout.paid_at).toLocaleString() : 'Not recorded'}</span></p>
                                         {payout.provider_status && <p><strong>Reported channel status</strong><span>{payout.provider_status}</span></p>}
-                                        {payout.receipt_url && <p><strong>Receipt</strong><a href={payout.receipt_url} target="_blank" rel="noreferrer">View secure receipt</a></p>}
+                                        {payout.receipt_url && <p><strong>Receipt</strong><PrivateFileViewer url={payout.receipt_url} fileName={`farmgate-seller-payout-receipt-${payout.id}`} title="Seller payout receipt" /></p>}
                                     </div>
                                 </td></tr>}
                             </React.Fragment>)}</tbody>
@@ -345,11 +352,11 @@ export function SellerPayouts({ onError }: { onError: (message: string) => void 
                                     <p><span><PayoutIcon name="receipt" />Amount</span><strong>PHP {(payout.amount_cents / 100).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></p>
                                     <p><span><PayoutIcon name="bank" />Method</span><strong>{payout.method.replaceAll('_', ' ')}</strong></p>
                                 </div>
-                                <button className="seller-payout-details-button" type="button" aria-expanded={expandedPayoutId === payout.id} onClick={() => setExpandedPayoutId(expandedPayoutId === payout.id ? null : payout.id)}>{expandedPayoutId === payout.id ? 'Hide details' : 'View details'}</button>
-                                {expandedPayoutId === payout.id && <div className="seller-payout-mobile-details">
+                                <ViewDetailsAction contextLabel={`payout ${payout.order?.order_reference ?? payout.id}`} expanded={expandedPayoutId === payout.id} controls={`seller-payout-mobile-details-${payout.id}`} onClick={() => setExpandedPayoutId(expandedPayoutId === payout.id ? null : payout.id)} />
+                                {expandedPayoutId === payout.id && <div className="seller-payout-mobile-details" id={`seller-payout-mobile-details-${payout.id}`}>
                                     <p><strong>External transfer date:</strong> {payout.paid_at ? new Date(payout.paid_at).toLocaleString() : 'Not recorded'}</p>
                                     {payout.provider_status && <p><strong>Reported channel status:</strong> {payout.provider_status}</p>}
-                                    {payout.receipt_url && <a href={payout.receipt_url} target="_blank" rel="noreferrer">View secure receipt</a>}
+                                    {payout.receipt_url && <PrivateFileViewer url={payout.receipt_url} fileName={`farmgate-seller-payout-receipt-${payout.id}`} title="Seller payout receipt" />}
                                 </div>}
                             </article>)}
                         </div>

@@ -2,6 +2,10 @@ import React from 'react';
 import api, { initializeCsrf } from '../../lib/api';
 import { useAccessibleDialog } from '../../shared/hooks/useAccessibleDialog';
 import { DeliveryProofSummary } from '../shared/DeliveryProofSummary';
+import { downloadReceipt } from '../../shared/downloadReceipt';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
+import { ViewDetailsAction } from '../../shared/components/Button';
 
 type AdminReceiptOrder = {
     id: number;
@@ -96,13 +100,13 @@ function addressText(order: AdminReceiptOrder): string {
     ].filter(Boolean).join(', ') || (order.delivery_method === 'SELF_PICKUP' ? 'Buyer will pick up' : 'Address not provided');
 }
 
-export function AdminOrderReceipt({ orderId, reference, onError, openInitially = false, onOpenStarted, triggerLabel, showMoreActions = false }: {
+export function AdminOrderReceipt({ orderId, reference, onError, openInitially = false, onOpenStarted, showDetailsAction = false, showMoreActions = false }: {
     orderId: number;
     reference: string;
     onError: (message: string) => void;
     openInitially?: boolean;
     onOpenStarted?: () => void;
-    triggerLabel?: string;
+    showDetailsAction?: boolean;
     showMoreActions?: boolean;
 }) {
     const [order, setOrder] = React.useState<AdminReceiptOrder | null>(null);
@@ -187,10 +191,13 @@ export function AdminOrderReceipt({ orderId, reference, onError, openInitially =
     }
 
     const shopName = order?.seller?.seller_profile?.business_name || order?.seller?.name || 'Farmgate Seller';
+    const closeReceiptButton = <button className="buyer-order-receipt-close admin-order-receipt-close" type="button" aria-label="Close order receipt" onClick={() => setOpen(false)}>×</button>;
 
     return <>
         <div className="admin-order-row-actions">
-            <button className={triggerLabel ? 'admin-order-view-details' : 'admin-order-reference'} type="button" onClick={() => openReceipt()}>{triggerLabel ?? reference}</button>
+            {showDetailsAction
+                ? <ViewDetailsAction contextLabel={`order ${reference}`} hasPopup="dialog" onClick={openReceipt} />
+                : <button className="admin-order-reference" type="button" onClick={() => openReceipt()}>{reference}</button>}
             {showMoreActions && <details className="admin-order-more-actions" onKeyDown={(event) => {
                 if (event.key === 'Escape') {
                     event.preventDefault();
@@ -200,7 +207,7 @@ export function AdminOrderReceipt({ orderId, reference, onError, openInitially =
             }}>
                 <summary aria-label={`More actions for order ${reference}`} title="More actions"><span aria-hidden="true">⋮</span></summary>
                 <div className="admin-order-more-menu" aria-label={`Additional actions for order ${reference}`}>
-                    <button type="button" onClick={(event) => openReceipt(event)}>View payment, delivery &amp; order history</button>
+                    <ViewDetailsAction role="menuitem" contextLabel={`payment, delivery, and order history for order ${reference}`} hasPopup="dialog" onClick={(event) => openReceipt(event)} />
                 </div>
             </details>}
         </div>
@@ -208,9 +215,9 @@ export function AdminOrderReceipt({ orderId, reference, onError, openInitially =
             if (event.target === event.currentTarget) setOpen(false);
         }}>
             <section ref={receiptDialogRef} className="buyer-order-receipt admin-order-receipt" role="dialog" aria-modal="true" aria-labelledby="admin-order-receipt-title">
-                <button className="buyer-order-receipt-close admin-order-receipt-close" type="button" aria-label="Close order receipt" onClick={() => setOpen(false)}>×</button>
-                {loading ? <p role="status">Loading order receipt…</p> : !order ? <p role="alert">Order receipt is unavailable.</p> : <>
+                {loading ? <>{closeReceiptButton}<p role="status">Loading order receipt…</p></> : !order ? <>{closeReceiptButton}<p role="alert">Order receipt is unavailable.</p></> : <>
                     <header className="seller-receipt-brand">
+                        {closeReceiptButton}
                         <span className="seller-receipt-brand-mark">FARM<span>GATE</span></span>
                         <p className="eyebrow">Order receipt</p>
                         <h2 id="admin-order-receipt-title">{shopName}</h2>
@@ -283,10 +290,10 @@ export function AdminOrderReceipt({ orderId, reference, onError, openInitially =
                         {item.requested_amount && <p>Requested {money(item.requested_amount)} · approved {money(item.approved_refund_amount)} · {item.return_method ? `return ${statusLabel(item.return_method)}` : ''}</p>}
                         {item.resolution_reason && <p><strong>Resolution:</strong> {item.resolution_reason}</p>}
                         {item.payout_reference && <p>Manual payout reference: {item.payout_reference}</p>}
-                        {item.payout_evidence_url && <p><a href={item.payout_evidence_url} target="_blank" rel="noreferrer">View protected payout evidence</a></p>}
-                        {item.evidence_media?.map((file) => file.mime_type.startsWith('video/') ? <video key={file.id} src={file.url} controls aria-label={file.original_name} /> : <a key={file.id} href={file.url} target="_blank" rel="noreferrer">{file.original_name}</a>)}
+                        {item.payout_evidence_url && <PrivateFileViewer url={item.payout_evidence_url} fileName={`farmgate-payout-evidence-${item.case_reference}`} title="Protected payout evidence" />}
+                        <PrivateMediaList files={item.evidence_media} />
                         {!!item.status_history?.length && <ol>{item.status_history.map((entry) => <li key={entry.id}><strong>{statusLabel(entry.to_status)}</strong> · {entry.actor?.name ?? 'System'} · {new Date(entry.created_at).toLocaleString()}{entry.reason && <p>{entry.reason}</p>}</li>)}</ol>}
-                        {!!item.messages?.length && <ul>{item.messages.map((message) => <li key={message.id}>{message.sender?.name ?? 'Participant'} · {new Date(message.created_at).toLocaleString()}: {message.message}{message.media_files?.map((file) => <a key={file.id} href={file.url} target="_blank" rel="noreferrer"> {file.original_name}</a>)}</li>)}</ul>}
+                        {!!item.messages?.length && <ul>{item.messages.map((message) => <li key={message.id}>{message.sender?.name ?? 'Participant'} · {new Date(message.created_at).toLocaleString()}: {message.message}<PrivateMediaList files={message.media_files} /></li>)}</ul>}
                     </article>)}</section>}
                     {order.review && <section className="admin-order-investigation"><h3>Buyer review</h3><p>{order.review.listing?.name ?? 'Livestock listing'} · {'★'.repeat(order.review.rating)} · {statusLabel(order.review.status)}</p><p>{order.review.comment ?? 'No written review.'}</p></section>}
                     {!!order.status_history?.length && (
@@ -330,7 +337,11 @@ export function AdminOrderReceipt({ orderId, reference, onError, openInitially =
                         </section>
                     )}
                     <div className="buyer-order-receipt-actions admin-order-receipt-actions">
-                        <button className="buyer-order-receipt-done" type="button" onClick={printReceipt}>Print receipt</button>
+                        <button className="buyer-order-receipt-done" type="button" onClick={() => {
+                            const receipt = receiptDialogRef.current;
+                            if (receipt) downloadReceipt(receipt, `Farmgate_Order_${order.order_reference}.html`);
+                        }}>Download receipt (HTML)</button>
+                        <button className="buyer-order-receipt-done" type="button" onClick={printReceipt}>Print / save as PDF</button>
                         <button className="buyer-order-receipt-done" type="button" onClick={() => setOpen(false)}>Close</button>
                     </div>
                 </>}

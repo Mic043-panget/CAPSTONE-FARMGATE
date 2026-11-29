@@ -108,6 +108,7 @@ class SellerShopProfileTest extends TestCase
             ->assertJsonMissingPath('seller.document.encrypted_path')
             ->assertJsonMissingPath('seller.document.path');
         $documentUrl = $details->json('seller.document.view_url');
+        $downloadUrl = $details->json('seller.document.download_url');
         $this->actingAs($admin)->postJson("/api/admin/seller-verifications/{$seller->id}/decision", [
             'status' => 'VERIFIED',
         ])->assertConflict();
@@ -115,6 +116,8 @@ class SellerShopProfileTest extends TestCase
         $documentResponse = $this->actingAs($admin)->get($documentUrl)->assertOk();
         $this->assertSame('image/webp', $documentResponse->headers->get('Content-Type'));
         $this->assertSame('WEBP', substr($documentResponse->getContent(), 8, 4));
+        $this->actingAs($buyer)->get($downloadUrl)->assertForbidden();
+        $this->actingAs($admin)->get($downloadUrl)->assertOk();
         $reviewResponse = $this->actingAs($admin)->postJson("/api/admin/seller-verifications/{$seller->id}/document/reviewed")
             ->assertOk();
         $this->assertDatabaseHas('audit_logs', [

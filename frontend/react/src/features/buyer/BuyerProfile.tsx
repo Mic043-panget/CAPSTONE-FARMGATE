@@ -6,9 +6,15 @@ import { confirmAction, showError, showSuccess } from '../../lib/alerts';
 import { BuyerAddresses } from './BuyerAddresses';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { NotificationDeviceSettings } from './NotificationDeviceSettings';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { compressProfileImage } from '../../shared/imageCompression';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
+import { ValidatedField } from '../../shared/components/ValidatedField';
+import { useFormValidation } from '../../shared/hooks/useFormValidation';
+import { maximumLength, minimumLength, normalizePhilippineMobileNumber, philippineMobileNumber, required } from '../../shared/validation';
 
 type ProfileSection = 'profile' | 'addresses' | 'password' | 'settings' | 'orders' | 'reviews';
 
@@ -111,9 +117,7 @@ function BuyerReviewCard({ review }: { review: BuyerReview }) {
     return <article className="buyer-profile-record" key={review.id}>
         <div><strong>{review.review_reference} · {review.listing?.name ?? `Order ${review.order?.order_reference ?? 'reference unavailable'}`}</strong><span className="buyer-review-stars" aria-label={`${review.rating} out of 5 stars`}>{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</span></div>
         <p>{review.comment || 'No written comment.'}</p>
-        {review.media?.length ? <div className="case-saved-media">{review.media.map((media) => media.mime_type.startsWith('video/')
-            ? <video key={media.id} src={media.url} controls aria-label={media.original_name} />
-            : <a key={media.id} href={media.url} target="_blank" rel="noreferrer"><img src={media.url} alt={media.original_name} /></a>)}</div> : null}
+        <PrivateMediaList files={review.media} />
         <footer><span>Seller: {review.seller?.name ?? 'Seller'} · {review.status.replaceAll('_', ' ')}</span><time dateTime={review.created_at}>{memberSince(review.created_at)}</time></footer>
     </article>;
 }
@@ -166,7 +170,10 @@ function ProfileAvatar({ user, large = false, summary = false }: { user: User; l
 
 function memberSince(value?: string | null): string {
     if (!value) return 'Not available';
-    return new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+        ? 'Not available'
+        : date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 function displayOrderStatus(order: BuyerOrder): string {
@@ -205,11 +212,15 @@ function orderMatchesFilter(order: BuyerOrder, filter: OrderFilter): boolean {
     }
 }
 
-export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, onOpenOrder, initialSection = 'profile' }: { user: User; onUserUpdated: (user: User) => void; onLogout: () => void; onNavigateHome: () => void; onOpenOrder: (orderId: number) => void; initialSection?: 'profile' | 'settings' | 'notification-settings' }) {
+export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, onOpenOrder, initialSection = 'profile' }: { user: User; onUserUpdated: (user: User) => void; onLogout: () => void; onNavigateHome: () => void; onOpenOrder: (orderId: number) => void; initialSection?: 'profile' | 'addresses' | 'settings' | 'notification-settings' }) {
     const [section, setSection] = React.useState<ProfileSection>(initialSection === 'notification-settings' ? 'settings' : initialSection);
     const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
     const mobileMenuButtonRef = React.useRef<HTMLButtonElement | null>(null);
     const profileSidebarRef = React.useRef<HTMLElement | null>(null);
+    const editProfileDialogRef = React.useRef<HTMLDivElement | null>(null);
+    const editProfileNameRef = React.useRef<HTMLInputElement | null>(null);
+    const editProfileButtonRef = React.useRef<HTMLButtonElement | null>(null);
+    const photoUploadInProgressRef = React.useRef(false);
     const notificationSettingsHeadingRef = React.useRef<HTMLHeadingElement | null>(null);
     const notificationSettingsFocusHandled = React.useRef(false);
     const [editing, setEditing] = React.useState(false);
@@ -245,6 +256,25 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
     const [photoCandidate, setPhotoCandidate] = React.useState<File | null>(null);
     const [message, setMessage] = React.useState('');
     const [error, setError] = React.useState('');
+    const profileValidation = useFormValidation(
+        { name, username },
+        {
+            rules: {
+                name: (value) => required(value, 'Full name') ?? maximumLength(value, 120, 'Full name'),
+                username: (value) => required(value, 'Username')
+                    ?? minimumLength(value, 3, 'Username')
+                    ?? maximumLength(value, 32, 'Username')
+                    ?? (/^[\p{L}\p{M}\p{N}_-]+$/u.test(value) ? null : 'Use only letters, numbers, hyphens, and underscores.'),
+            },
+        },
+    );
+    const phoneValidation = useFormValidation(
+        { phoneNumber },
+        {
+            rules: { phoneNumber: (value) => philippineMobileNumber(value) },
+            fieldNameMap: { phone_number: 'phoneNumber' },
+        },
+    );
 
     React.useEffect(() => {
         setName(user.name);
@@ -260,6 +290,8 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
         if (!mobileMenuOpen) return undefined;
         const sidebar = profileSidebarRef.current;
         const firstItem = sidebar?.querySelector<HTMLButtonElement>('.buyer-profile-nav-group > button:not(:disabled)');
+        const previousOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
         firstItem?.focus();
 
         function handleMenuKeyDown(event: KeyboardEvent) {
@@ -284,8 +316,46 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
         }
 
         window.addEventListener('keydown', handleMenuKeyDown);
-        return () => window.removeEventListener('keydown', handleMenuKeyDown);
+        return () => {
+            window.removeEventListener('keydown', handleMenuKeyDown);
+            document.body.style.overflow = previousOverflow;
+        };
     }, [mobileMenuOpen]);
+
+    React.useEffect(() => {
+        if (!editing) return undefined;
+        const dialog = editProfileDialogRef.current;
+        const previousOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        editProfileNameRef.current?.focus();
+
+        function handleDialogKeyDown(event: KeyboardEvent) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setEditing(false);
+                editProfileButtonRef.current?.focus();
+                return;
+            }
+            if (event.key !== 'Tab' || !dialog) return;
+            const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+            if (!focusable.length) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        }
+
+        window.addEventListener('keydown', handleDialogKeyDown);
+        return () => {
+            window.removeEventListener('keydown', handleDialogKeyDown);
+            document.body.style.overflow = previousOverflow;
+        };
+    }, [editing]);
 
     React.useEffect(() => {
         if (section !== 'settings' || initialSection !== 'notification-settings' || notificationSettingsFocusHandled.current) return undefined;
@@ -402,18 +472,29 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
     }
 
     async function sendPhoneVerificationCode() {
+        if (!phoneValidation.validateForm().isValid) return;
+        const normalizedPhoneNumber = normalizePhilippineMobileNumber(phoneNumber);
+        if (!normalizedPhoneNumber) return;
         setPhoneVerificationBusy(true);
         setError('');
         setMessage('');
         try {
-            const response = await api.post<{ message: string; user: User }>('/api/profile/phone/send', { phone_number: phoneNumber });
+            const response = await api.post<{ message: string; user: User }>('/api/profile/phone/send', { phone_number: normalizedPhoneNumber });
             onUserUpdated(response.data.user);
             setMessage(response.data.message);
             showSuccess(response.data.message);
         } catch (requestError: any) {
-            const verificationError = requestError.userMessage ?? requestError.response?.data?.message ?? 'A verification code could not be sent.';
-            setError(verificationError);
-            showError(verificationError);
+            const fallbackMessage = 'A verification code could not be sent.';
+            const appliedErrors = phoneValidation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                { phoneNumber },
+                requestError.userMessage ?? fallbackMessage,
+            );
+            if (appliedErrors.mappedFields.length === 0) {
+                const verificationError = appliedErrors.formMessage ?? fallbackMessage;
+                setError(verificationError);
+                showError(verificationError);
+            }
         } finally {
             setPhoneVerificationBusy(false);
         }
@@ -442,22 +523,54 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
 
     async function saveProfile(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        setSaving(true);
         setError('');
         setMessage('');
+        if (!profileValidation.validateForm().isValid) return;
+        setSaving(true);
+        const submittedValues = { name, username };
         try {
             const response = await api.put<{ user: User }>('/api/profile', { name, username });
             onUserUpdated(response.data.user);
             setEditing(false);
-            setMessage('Profile updated.');
-            showSuccess('Profile updated.');
+            window.requestAnimationFrame(() => editProfileButtonRef.current?.focus());
+            profileValidation.resetValidation();
+            setMessage('Your profile has been updated.');
+            showSuccess('Your profile has been updated.');
         } catch (requestError: any) {
-            const message = requestError.userMessage ?? requestError.response?.data?.message ?? 'Your profile could not be updated.';
-            setError(message);
-            showError(message);
+            const fallbackMessage = 'We couldn’t save your changes. Please try again.';
+            const appliedErrors = profileValidation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                submittedValues,
+                requestError.userMessage ?? fallbackMessage,
+            );
+            if (appliedErrors.mappedFields.length === 0) {
+                const safeMessage = appliedErrors.formMessage ?? fallbackMessage;
+                setError(safeMessage);
+                showError(safeMessage);
+            }
         } finally {
             setSaving(false);
         }
+    }
+
+    function cancelProfileEdit() {
+        setName(user.name);
+        setUsername(user.username ?? user.email.split('@')[0]);
+        profileValidation.resetValidation();
+        setEditing(false);
+        window.requestAnimationFrame(() => editProfileButtonRef.current?.focus());
+    }
+
+    async function confirmLogout() {
+        const confirmed = await confirmAction({
+            title: 'Log out?',
+            text: 'Are you sure you want to log out of Farmgate?',
+            confirmText: 'Log out',
+            danger: true,
+        });
+        if (!confirmed) return;
+        closeMobileMenu();
+        onLogout();
     }
 
     async function savePassword(event: React.FormEvent<HTMLFormElement>) {
@@ -484,19 +597,32 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
     }
 
     async function uploadPhoto(file: File | null) {
-        if (!file) return;
+        if (!file || saving || photoUploadInProgressRef.current) return;
         const validationError = imageUploadError(file);
         if (validationError) {
             setError(validationError);
             showError(validationError);
             return;
         }
-        setPhotoCandidate(file);
-        const formData = new FormData();
-        formData.append('photo', file);
+        photoUploadInProgressRef.current = true;
         setSaving(true);
+        setPhotoCandidate(file);
         setError('');
         setMessage('');
+        let optimizedFile: File;
+        try {
+            optimizedFile = await compressProfileImage(file);
+        } catch (compressionError: any) {
+            const message = compressionError?.message ?? 'The profile photo could not be compressed.';
+            setError(message);
+            showError(message);
+            setSaving(false);
+            photoUploadInProgressRef.current = false;
+            return;
+        }
+        setPhotoCandidate(optimizedFile);
+        const formData = new FormData();
+        formData.append('photo', optimizedFile);
         try {
             const response = await api.post<{ user: User }>('/api/profile/photo', formData);
             onUserUpdated(response.data.user);
@@ -509,10 +635,12 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
             showError(message);
         } finally {
             setSaving(false);
+            photoUploadInProgressRef.current = false;
         }
     }
 
     async function removePhoto() {
+        if (saving) return;
         const confirmed = await confirmAction({ title: 'Remove your profile photo?', confirmText: 'Remove photo', danger: true });
         if (!confirmed) return;
         setSaving(true);
@@ -609,7 +737,7 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
     }, [orderFilter, orderSearch]);
 
     return <section className="buyer-profile-layout" aria-label="Buyer account">
-        {mobileMenuOpen && <button className="buyer-profile-menu-backdrop" type="button" aria-label="Close account menu" onClick={closeMobileMenu} />}
+        {mobileMenuOpen && <button className="buyer-profile-menu-backdrop" type="button" aria-label="Close account menu" tabIndex={-1} onClick={closeMobileMenu} />}
         <aside
             className={`buyer-profile-sidebar${mobileMenuOpen ? ' is-mobile-menu-open' : ''}`}
             id="buyer-profile-sidebar"
@@ -620,68 +748,88 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
             ref={profileSidebarRef}
             tabIndex={mobileMenuOpen ? -1 : undefined}
         >
-            {mobileMenuOpen && <div className="buyer-profile-drawer-header">
+            <div className="buyer-profile-drawer-header">
                 <h2 id="buyer-profile-drawer-title">Account menu</h2>
                 <button type="button" className="buyer-profile-drawer-close" aria-label="Close account menu" onClick={closeMobileMenu}>
                     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
                 </button>
-            </div>}
+            </div>
             <div className="buyer-profile-identity">
                 <ProfileAvatar user={user} />
-                <div><strong>{user.name}</strong><small>@{user.username ?? user.email.split('@')[0]}</small><button type="button" onClick={() => { selectProfileSection('profile'); setEditing(true); }}>Edit Profile</button></div>
+                <div className="buyer-profile-identity-copy"><strong>{user.name}</strong><small>@{user.username ?? user.email.split('@')[0]}</small><button type="button" onClick={() => { selectProfileSection('profile'); setEditing(true); }}>Edit Profile</button></div>
             </div>
             <nav className="buyer-profile-navigation" aria-label="Account sections">
                 <div className="buyer-profile-nav-group">
                     <h2><ProfileMenuIcon name="profile" /> My Account</h2>
-                    {profileSections.slice(0, 4).map((item) => <button type="button" key={item.id} className={section === item.id ? 'active' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => selectProfileSection(item.id)}><ProfileMenuIcon name={item.icon} />{item.label}</button>)}
+                    {profileSections.slice(0, 4).map((item) => <button type="button" key={item.id} data-section={item.id} className={section === item.id ? 'active' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => selectProfileSection(item.id)}><ProfileMenuIcon name={item.icon} /><span>{item.label}</span></button>)}
                 </div>
                 <div className="buyer-profile-nav-group">
                     <h2><ProfileMenuIcon name="orders" /> My Purchases</h2>
-                    {profileSections.slice(4).map((item) => <button type="button" key={item.id} className={section === item.id ? 'active' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => selectProfileSection(item.id)}><ProfileMenuIcon name={item.icon} />{item.label}</button>)}
+                    {profileSections.slice(4).map((item) => <button type="button" key={item.id} data-section={item.id} className={section === item.id ? 'active' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => selectProfileSection(item.id)}><ProfileMenuIcon name={item.icon} /><span>{item.label}</span></button>)}
                 </div>
             </nav>
-            <button className="buyer-profile-logout" type="button" onClick={() => { closeMobileMenu(); onLogout(); }}><span aria-hidden="true">↪</span> Log out</button>
+            <div className="buyer-sidebar-leaves" aria-hidden="true">
+                <svg viewBox="0 0 240 65">
+                    <path d="M240 65Q165 12 65 65" stroke="#a7c49f" strokeWidth="1.5" fill="none" />
+                    <path d="M220 51Q205 10 175 6Q172 37 220 51Z" fill="#e7efe0" />
+                    <path d="M180 39Q155 7 129 13Q132 40 180 39Z" fill="#dce9d5" />
+                    <path d="M135 43Q105 12 80 23Q92 52 135 43Z" fill="#e7efe0" />
+                    <path d="M65 65Q33 25 3 29Q12 59 65 65Z" fill="#dce9d5" />
+                </svg>
+            </div>
+            <button className="buyer-profile-logout" type="button" onClick={() => void confirmLogout()}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M10 4H5v16h5" /><path d="M9 12h12m-4-4 4 4-4 4" /></svg>
+                <span>Log out</span>
+            </button>
         </aside>
 
         <section className="buyer-profile-main" aria-labelledby="buyer-profile-title">
-            <header className="buyer-profile-heading"><div><p className="eyebrow">Buyer account</p><h1 id="buyer-profile-title">{section === 'profile' ? 'My Profile' : selectedLabel}</h1><p>{section === 'profile' ? 'Manage and protect your account' : section === 'orders' ? 'Track your purchases and their status' : section === 'reviews' ? 'Feedback you have shared with sellers' : section === 'password' ? 'Keep your account secure' : section === 'addresses' ? 'Manage your delivery details' : 'Review your account information'}</p></div><div className="buyer-profile-heading-actions">{section === 'profile' && <button type="button" className="buyer-profile-edit" onClick={() => setEditing((current) => !current)}>{editing ? 'Cancel editing' : 'Edit profile'}</button>}<button ref={mobileMenuButtonRef} type="button" className="buyer-profile-menu-toggle" aria-label="Open account sections" aria-expanded={mobileMenuOpen} aria-controls="buyer-profile-sidebar" onClick={() => setMobileMenuOpen(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span>Menu</span></button></div></header>
-
-            {section === 'profile' && <div className="buyer-profile-mobile-summary">
-                <ProfileAvatar user={user} summary />
-                <div><strong>{user.name}</strong><small>@{user.username ?? user.email.split('@')[0]}</small><button type="button" onClick={() => { setEditing(true); }}>Edit Profile</button></div>
-            </div>}
+                <header className="buyer-profile-heading"><h1 id="buyer-profile-title">{section === 'profile' ? 'My Profile' : selectedLabel}</h1><div className="buyer-profile-heading-actions">{section === 'profile' && <button ref={editProfileButtonRef} type="button" className="buyer-profile-edit" onClick={() => setEditing(true)}>Edit profile</button>}<button ref={mobileMenuButtonRef} type="button" className="buyer-profile-menu-toggle" aria-label="Open account menu" aria-expanded={mobileMenuOpen} aria-controls="buyer-profile-sidebar" onClick={() => setMobileMenuOpen(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span>Menu</span></button></div></header>
 
             <div className="buyer-profile-content">
                 {section === 'profile' && <>
-                    <div className="buyer-profile-fields">
-                        {editing ? <form className="buyer-profile-form" onSubmit={saveProfile}>
-                            <label>Name<input value={name} onChange={(event) => setName(event.target.value)} maxLength={120} required /></label>
-                            <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} minLength={3} maxLength={32} pattern="[A-Za-z0-9_\-]+" required /></label>
-                            <label>Email<input value={user.email} readOnly /><small>Email address cannot be changed here.</small></label>
-                            <label>Phone number<input value={user.phone_number ?? ''} readOnly /><small>Manage and verify your phone number in Account Settings.</small></label>
-                            <label>Password<input value="••••••••" readOnly /><small>Use Change Password to update your password.</small></label>
-                            <label>Member since<input value={memberSince(user.created_at)} readOnly /></label>
-                            <button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save profile'}</button>
-                        </form> : <dl className="buyer-profile-details">
-                            <div><dt><ProfileFieldIcon name="user" /><span>Name</span></dt><dd>{user.name}</dd></div>
-                            <div><dt><ProfileFieldIcon name="user" /><span>Username</span></dt><dd>{user.username ?? user.email.split('@')[0]}</dd></div>
-                            <div><dt><ProfileFieldIcon name="email" /><span>Email</span></dt><dd>{user.email} <span className={`profile-verification${user.email_verified_at ? ' verified' : ''}`}>{user.email_verified_at ? 'Verified' : 'Not verified'}</span></dd></div>
-                            <div><dt><ProfileFieldIcon name="phone" /><span>Phone Number</span></dt><dd>{user.phone_number || 'Not added yet'} <span className={`profile-verification${user.phone_verified_at ? ' verified' : ''}`}>{user.phone_verified_at ? 'Verified' : user.phone_number ? 'Not verified' : 'Not added'}</span></dd></div>
-                            <div><dt><ProfileFieldIcon name="password" /><span>Password</span></dt><dd>••••••••</dd></div>
-                            <div><dt><ProfileFieldIcon name="calendar" /><span>Member Since</span></dt><dd>{memberSince(user.created_at)}</dd></div>
-                        </dl>}
-                    </div>
-                    <aside className="buyer-profile-photo-panel">
-                        <ProfileAvatar user={user} large />
-                        <FileDropzone label="Profile photo" accept="image/jpeg,image/png,image/webp" disabled={saving} buttonLabel="Change photo" onFiles={(files) => void uploadPhoto(files[0] ?? null)} helperText={IMAGE_UPLOAD_HINT} />
-                        <ImageUploadPreview file={photoCandidate} alt="Selected profile photo preview" />
-                        {user.profile_photo_url && <button className="buyer-profile-remove-photo" type="button" onClick={removePhoto} disabled={saving}>Remove photo</button>}
-                        <p>{IMAGE_UPLOAD_HINT}</p>
-                    </aside>
+                        <section className="buyer-profile-banner" aria-label="Buyer profile information">
+                            <div className="buyer-profile-banner-art" aria-hidden="true" />
+                            <ProfileAvatar user={user} large />
+                            <div className="profile-banner-copy">
+                                <strong className="profile-banner-name">{user.name}</strong>
+                                <span className="profile-banner-username">@{user.username ?? user.email.split('@')[0]}</span>
+                                <span className="profile-role"><ProfileMenuIcon name="profile" />Buyer</span>
+                            </div>
+                        </section>
+                        <div className="buyer-profile-content-grid">
+                            <section className="profile-card buyer-profile-fields">
+                                <header className="profile-card-header"><h2>Personal information</h2><ProfileMenuIcon name="profile" /></header>
+                                <dl className="buyer-profile-details">
+                                    <div className="profile-detail-row"><span className="profile-detail-icon"><ProfileFieldIcon name="user" /></span><div className="profile-detail-copy"><dt>Full name</dt><dd>{user.name || 'Not added yet'}</dd></div></div>
+                                    <div className="profile-detail-row"><span className="profile-detail-icon"><ProfileFieldIcon name="user" /></span><div className="profile-detail-copy"><dt>Username</dt><dd>{user.username ?? user.email.split('@')[0] ?? 'Not added yet'}</dd></div></div>
+                                    <div className="profile-detail-row"><span className="profile-detail-icon"><ProfileFieldIcon name="email" /></span><div className="profile-detail-copy"><dt>Email address</dt><dd>{user.email}<span className={`profile-verification${(emailVerifiedAt ?? user.email_verified_at) ? ' verified' : ''}`}>{(emailVerifiedAt ?? user.email_verified_at) ? 'Verified' : 'Not verified'}</span></dd></div></div>
+                                    <div className="profile-detail-row"><span className="profile-detail-icon"><ProfileFieldIcon name="phone" /></span><div className="profile-detail-copy"><dt>Phone number</dt><dd>{user.phone_number || 'Not added yet'}{user.phone_number && <span className={`profile-verification${user.phone_verified_at ? ' verified' : ''}`}>{user.phone_verified_at ? 'Verified' : 'Not verified'}</span>}</dd></div></div>
+                                    <div className="profile-detail-row"><span className="profile-detail-icon"><ProfileFieldIcon name="calendar" /></span><div className="profile-detail-copy"><dt>Member since</dt><dd>{memberSince(user.created_at)}</dd></div></div>
+                                </dl>
+                            </section>
+                            <div className="buyer-profile-side-cards">
+                                <section className="profile-card buyer-profile-photo-panel" aria-labelledby="buyer-profile-photo-heading">
+                                    <header className="profile-card-header"><h2 id="buyer-profile-photo-heading">Profile photo</h2></header>
+                                    <ProfileAvatar user={user} large />
+                                    <FileDropzone label="Profile photo" accept="image/jpeg,image/png,image/webp" disabled={saving} buttonLabel={saving ? 'Uploading...' : 'Change photo'} onFiles={(files) => void uploadPhoto(files[0] ?? null)} helperText={IMAGE_UPLOAD_HINT} />
+                                    <ImageUploadPreview file={photoCandidate} alt="Selected profile photo preview" />
+                                    {user.profile_photo_url && <button className="buyer-profile-remove-photo" type="button" onClick={removePhoto} disabled={saving}>Remove photo</button>}
+                                </section>
+                                <section className="profile-card buyer-profile-security" aria-labelledby="buyer-profile-security-heading">
+                                    <header className="profile-card-header"><h2 id="buyer-profile-security-heading">Account security</h2><ProfileMenuIcon name="password" /></header>
+                                    <div className="buyer-profile-security-rows">
+                                        <div><span>Email verification</span><strong className={`profile-verification${(emailVerifiedAt ?? user.email_verified_at) ? ' verified' : ''}`}>{(emailVerifiedAt ?? user.email_verified_at) ? 'Verified' : 'Not verified'}</strong><button type="button" onClick={() => selectProfileSection('settings')}>Manage</button></div>
+                                        <div><span>Phone number</span><strong>{user.phone_verified_at ? 'Verified' : user.phone_number ? 'Not verified' : 'Not added yet'}</strong><button type="button" onClick={() => selectProfileSection('settings')}>{user.phone_number ? 'Edit' : 'Add'}</button></div>
+                                        <div><span>Password</span><strong>{user.password_setup_complete === false ? 'Set up password' : 'Manage password'}</strong><button type="button" onClick={() => selectProfileSection('password')}>{user.password_setup_complete === false ? 'Set up' : 'Change'}</button></div>
+                                    </div>
+                                </section>
+                            </div>
+                        </div>
                 </>}
 
                 {section === 'password' && <form className="buyer-password-form" onSubmit={savePassword}>
-                    <label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+                    {user.password_setup_complete !== false && <label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>}
                     <label>New password<input type="password" autoComplete="new-password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
                     <label>Confirm new password<input type="password" autoComplete="new-password" minLength={8} value={passwordConfirmation} onChange={(event) => setPasswordConfirmation(event.target.value)} required /></label>
                     <button type="submit" disabled={saving}>{saving ? 'Updating...' : 'Update password'}</button>
@@ -693,11 +841,9 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
                         <p className="eyebrow">Account security</p><h2 id="phone-verification-heading">Phone verification</h2>
                         <p>Confirm a Philippine mobile number to keep your account contact details accurate.</p>
                         <span className={`profile-verification${user.phone_verified_at ? ' verified' : ''}`}>{user.phone_verified_at ? `Verified${new Date(user.phone_verified_at).toLocaleDateString() ? ` on ${new Date(user.phone_verified_at).toLocaleDateString()}` : ''}` : 'Not verified'}</span>
-                        <label>Phone number
-                            <input type="tel" inputMode="tel" autoComplete="tel" maxLength={30} placeholder="09XXXXXXXXX or +639XXXXXXXXX" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} />
-                        </label>
+                        <ValidatedField name="phoneNumber" label="Phone number" type="tel" inputMode="tel" autoComplete="tel" maxLength={30} placeholder="09XXXXXXXXX or +639XXXXXXXXX" value={phoneNumber} onChange={(value) => { phoneValidation.markFieldChanged('phoneNumber'); setPhoneNumber(value); }} validate={phoneValidation.validatorFor('phoneNumber')} serverError={phoneValidation.serverErrors.phoneNumber} />
                         <div className="buyer-account-settings-actions">
-                            <button type="button" disabled={phoneVerificationBusy || !phoneNumber.trim()} onClick={() => void sendPhoneVerificationCode()}>{phoneVerificationBusy ? 'Sending...' : user.phone_number === phoneNumber && user.phone_verified_at ? 'Phone verified' : user.phone_number === phoneNumber ? 'Send / resend code' : 'Verify this number'}</button>
+                            <button type="button" disabled={phoneVerificationBusy || !phoneValidation.isValid || (user.phone_number === phoneNumber && Boolean(user.phone_verified_at))} onClick={() => void sendPhoneVerificationCode()}>{phoneVerificationBusy ? 'Sending...' : user.phone_number === phoneNumber && user.phone_verified_at ? 'Phone verified' : user.phone_number === phoneNumber ? 'Send / resend code' : 'Verify this number'}</button>
                         </div>
                         {!user.phone_verified_at && <form onSubmit={verifyPhoneNumber}>
                             <label>Six-digit code
@@ -736,9 +882,11 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
                 </div>}
 
                 {section === 'orders' && <div className="buyer-order-history">
-                    <nav className="buyer-order-filters" aria-label="Filter orders" role="tablist">
-                        {orderFilterOptions.map((filter) => <button type="button" role="tab" aria-selected={orderFilter === filter.id} className={orderFilter === filter.id ? 'active' : ''} key={filter.id} onClick={() => setOrderFilter(filter.id)}>{filter.label}</button>)}
-                    </nav>
+                    <ExpandableFilters initialExpanded hideToggle activeFilterCount={Number(orderFilter !== 'ALL') + Number(Boolean(orderSearch.trim()))} onReset={() => { setOrderFilter('ALL'); setOrderSearch(''); setOrderPage(1); }}>
+                        <nav className="buyer-order-filters" aria-label="Filter orders" role="tablist">
+                            {orderFilterOptions.map((filter) => <button type="button" role="tab" aria-selected={orderFilter === filter.id} className={orderFilter === filter.id ? 'active' : ''} key={filter.id} onClick={() => setOrderFilter(filter.id)}>{filter.label}</button>)}
+                        </nav>
+                    </ExpandableFilters>
                     <div className="buyer-orders-tools">
                         <label><span className="sr-only">{orderFilter === 'REVIEWS' ? 'Search reviews by reference, order, listing, seller, or text' : 'Search orders by reference, seller, or livestock'}</span><input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder={orderFilter === 'REVIEWS' ? 'Search reviews, orders, listings, or sellers' : 'Search orders, sellers, or livestock'} /></label>
                         <p className="buyer-orders-count" aria-live="polite">
@@ -769,7 +917,7 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
                                                     <p className="buyer-order-listing-count">{order.items.length} {order.items.length === 1 ? 'listing' : 'listings'} · total quantity {order.items.reduce((quantity, item) => quantity + item.quantity, 0)}</p>
                                                     {order.cod_payment && <p className="buyer-order-cod-status">COD · PHP {Number(order.cod_payment.amount_due).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · {codPaymentStatusLabel(order.cod_payment.status)}</p>}
                                                     {hasDeliveryAwaitingOrderCompletion(order) && <p className="buyer-order-delivery-status">Delivery status: Delivered</p>}
-                                                    <footer><span>{order.seller?.name ? `Seller: ${order.seller.name}` : `${order.items.length} ${order.items.length === 1 ? 'livestock listing' : 'livestock listings'}`}</span><strong>PHP {Number(order.total_amount).toLocaleString()}</strong><ViewDetailsAction className="buyer-order-details-toggle" contextLabel={`order ${order.order_reference}`} onClick={() => onOpenOrder(order.id)} />{order.buyer_can_cancel && <Button className="buyer-order-cancel" variant="destructive" type="button" onClick={() => void cancelOrder(order)} disabled={cancellingOrderId !== null} loading={cancellingOrderId === order.id} aria-label={`Cancel order ${order.order_reference}`}>{cancellingOrderId === order.id ? 'Cancelling...' : 'Cancel order'}</Button>}</footer>
+                                                    <footer><span>{order.seller?.name ? `Seller: ${order.seller.name}` : `${order.items.length} ${order.items.length === 1 ? 'livestock listing' : 'livestock listings'}`}</span><strong>PHP {Number(order.total_amount).toLocaleString()}</strong><ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => onOpenOrder(order.id)} />{order.buyer_can_cancel && <Button className="buyer-order-cancel" variant="destructive" type="button" onClick={() => void cancelOrder(order)} disabled={cancellingOrderId !== null} loading={cancellingOrderId === order.id} aria-label={`Cancel order ${order.order_reference}`}>{cancellingOrderId === order.id ? 'Cancelling...' : 'Cancel order'}</Button>}</footer>
                                                     {order.buyer_cancellation_blocked_reason && <p className="buyer-order-cancellation-note">{order.buyer_cancellation_blocked_reason}</p>}
                                                 </article>)}
                                             </div>
@@ -786,6 +934,17 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
             </div>
             {error && <p className="buyer-profile-message error" role="alert">{error}</p>}
             {message && <p className="buyer-profile-message success" role="status">{message}</p>}
+            {editing && <div className="buyer-profile-edit-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) cancelProfileEdit(); }}>
+                <div className="buyer-profile-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="buyer-profile-edit-title" ref={editProfileDialogRef}>
+                    <header><div><h2 id="buyer-profile-edit-title">Edit profile</h2><p>Update your account name and username.</p></div><button type="button" aria-label="Close edit profile" onClick={cancelProfileEdit}>×</button></header>
+                    <form className="buyer-profile-form" noValidate onSubmit={(event) => void saveProfile(event)}>
+                        <ValidatedField name="name" inputRef={editProfileNameRef} label="Full name" autoComplete="name" value={name} onChange={(value) => { profileValidation.markFieldChanged('name'); setName(value); }} validate={profileValidation.validatorFor('name')} serverError={profileValidation.serverErrors.name} required />
+                        <ValidatedField name="username" label="Username" autoComplete="username" value={username} onChange={(value) => { profileValidation.markFieldChanged('username'); setUsername(value); }} validate={profileValidation.validatorFor('username')} serverError={profileValidation.serverErrors.username} required />
+                        {profileValidation.formError && <p className="buyer-profile-message error" role="alert">{profileValidation.formError}</p>}
+                        <footer><button type="button" className="buyer-profile-cancel-edit" onClick={cancelProfileEdit} disabled={saving}>Cancel</button><button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</button></footer>
+                    </form>
+                </div>
+            </div>}
         </section>
     </section>;
 }

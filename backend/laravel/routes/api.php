@@ -68,6 +68,7 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
     Route::get('/categories', [CategoryController::class, 'index']);
     Route::post('/listings/ai-search', AiListingSearchController::class)->middleware('throttle:ai-listing-search');
     Route::get('/listings', [ListingController::class, 'index']);
+    Route::post('/listings/nearby', [ListingController::class, 'index']);
     Route::get('/listings/{listing}', [ListingController::class, 'show']);
     Route::get('/promotions', [PromotionPageController::class, 'index']);
     Route::get('/promotions/{promotion}', [PromotionPageController::class, 'show']);
@@ -300,6 +301,7 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
             Route::post('/buyer/addresses', [BuyerAddressController::class, 'store']);
             Route::put('/buyer/addresses/{address}', [BuyerAddressController::class, 'update']);
             Route::delete('/buyer/addresses/{address}', [BuyerAddressController::class, 'destroy']);
+            Route::post('/listings/delivery-estimates', [ListingController::class, 'deliveryEstimates'])->middleware('throttle:20,1');
             Route::post('/orders/{order}/review', [BuyerReviewController::class, 'store']);
             Route::get('/buyer/complaints', [BuyerComplaintController::class, 'index']);
             Route::post('/orders/{order}/complaint', [BuyerComplaintController::class, 'store']);

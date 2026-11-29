@@ -370,8 +370,15 @@ class RiderApplicationWorkflowTest extends TestCase
         $licenseDocument = $application->documents()->where('document_type', 'DRIVER_LICENSE')->firstOrFail();
         $this->assertTrue(Storage::disk('rider_private')->exists($licenseDocument->path));
 
-        $this->actingAs($otherRider)->get($submissionResponse->json('application.documents.0.view_url'))
+        $documentViewUrl = $submissionResponse->json('application.documents.0.view_url');
+        $documentDownloadUrl = $submissionResponse->json('application.documents.0.download_url');
+        $this->actingAs($otherRider)->get($documentViewUrl)
             ->assertForbidden();
+        $this->actingAs($otherRider)->get($documentDownloadUrl)->assertForbidden();
+        $this->actingAs(User::findOrFail($riderId))
+            ->get($documentDownloadUrl)
+            ->assertOk()
+            ->assertHeader('Cache-Control', 'no-store, private');
 
         $this->actingAs($admin)->patchJson('/api/admin/rider-applications/'.$application->id, [
             'status' => 'MORE_INFORMATION_REQUIRED',

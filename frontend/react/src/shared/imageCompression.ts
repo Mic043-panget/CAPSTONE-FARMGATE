@@ -77,3 +77,13 @@ export function compressDeliveryProofImage(file: File): Promise<File> {
         purpose: 'delivery proof',
     });
 }
+
+export function compressProfileImage(file: File): Promise<File> {
+    return compressImage(file, {
+        maxBytes: 2 * 1024 * 1024,
+        maxDimension: 2048,
+        minDimension: 400,
+        qualities: [0.88, 0.82, 0.74, 0.66, 0.58, 0.48],
+        purpose: 'profile',
+    });
+}

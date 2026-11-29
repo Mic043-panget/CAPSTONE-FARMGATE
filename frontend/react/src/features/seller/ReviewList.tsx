@@ -2,6 +2,7 @@ import React from 'react';
 import api, { initializeCsrf } from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { PrivateMediaList } from '../shared/PrivateMediaList';
 
 type Review = {
     id: number;
@@ -127,9 +128,7 @@ export function ReviewList({ onError }: { onError: (message: string) => void }) 
             <span>{review.buyer?.name ?? 'Buyer'} · {new Date(review.created_at).toLocaleDateString()}</span>
             {review.status === 'HIDDEN' && <span className="seller-review-report-status">Hidden by moderators</span>}
             <p>{review.comment || 'No written comment.'}</p>
-            {review.media?.length ? <div className="case-saved-media">{review.media.map((media) => media.mime_type.startsWith('video/')
-                ? <video key={media.id} src={`/api/review-media/${media.id}`} controls aria-label={media.original_name} />
-                : <a key={media.id} href={`/api/review-media/${media.id}`} target="_blank" rel="noreferrer"><img src={`/api/review-media/${media.id}`} alt={media.original_name} /></a>)}</div> : null}
+            <PrivateMediaList files={review.media?.map((media) => ({ ...media, url: `/api/review-media/${media.id}` }))} />
             {review.seller_report_status
                 ? <span className="seller-review-report-status" role="status">Reported · {review.seller_report_status === 'OPEN' ? 'Under moderator review' : 'Moderation decision recorded'}</span>
                 : <button className="seller-review-report-action" type="button" onClick={() => openReport(review)}>Report review</button>}

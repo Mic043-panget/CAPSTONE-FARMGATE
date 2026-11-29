@@ -4,9 +4,12 @@ import api from '../../lib/api';
 import { confirmAction, showSuccess } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { QRCodeSVG } from 'qrcode.react';
 import { DeliveryTrackingPanel } from '../shared/DeliveryTrackingPanel';
 import { FarmgateDetailDialog } from '../shared/FarmgateDetailDialog';
+import { downloadReceipt } from '../../shared/downloadReceipt';
+import { ViewDetailsAction } from '../../shared/components/Button';
 
 type SellerOrder = {
     id: number;
@@ -176,6 +179,7 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
     const [pickupCode, setPickupCode] = React.useState<{ code: string } | null>(null);
     const [pickupCodeLoading, setPickupCodeLoading] = React.useState(false);
     const [pickupCodeError, setPickupCodeError] = React.useState('');
+    const sellerReceiptRef = React.useRef<HTMLElement>(null);
 
     const refreshOrders = React.useCallback(async () => {
         setLoading(true);
@@ -440,8 +444,12 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
             <article className="seller-order-summary-card"><span className="seller-order-summary-icon"><OrderSummaryIcon kind="delivery" /></span><span className="seller-order-summary-copy"><small>Delivered</small><strong>{summaryUnavailable ? '—' : deliveredCount}</strong></span></article>
             <article className="seller-order-summary-card"><span className="seller-order-summary-icon"><OrderSummaryIcon kind="confirmed" /></span><span className="seller-order-summary-copy"><small>Confirmed</small><strong>{summaryUnavailable ? '—' : confirmedCount}</strong></span></article>
         </div>
-        <div className="seller-orders-filters" role="search">
-            <label className="seller-orders-search">Search orders<input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Order reference, buyer, or livestock" /></label>
+        <ExpandableFilters
+            className="seller-orders-filters"
+            toolbarContent={<label className="seller-orders-search">Search orders<input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Order reference, buyer, or livestock" /></label>}
+            activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(statusFilter)) + Number(dateRange !== 'all')}
+            onReset={() => { setSearch(''); setStatusFilter(''); setDateRange('all'); setDateFrom(''); setDateTo(''); setPage(1); }}
+        >
             <label>Filter by status<select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}><option value="">All statuses</option>{orderStatuses.map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}</select></label>
             <label>Sort orders<select value={sort} onChange={(event) => { setSort(event.target.value as OrderSort); setPage(1); }}>
                 <option value="newest">Date · Newest first</option>
@@ -453,7 +461,7 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
             </select></label>
             <label>Date range<select value={dateRange} onChange={(event) => { setDateRange(event.target.value as OrderDateRange); setPage(1); }}><option value="all">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="custom">Custom range</option></select></label>
             {dateRange === 'custom' && <div className="seller-orders-custom-dates"><label>From<input type="date" value={dateFrom} max={dateTo || undefined} onChange={(event) => { setDateFrom(event.target.value); setPage(1); }} /></label><label>To<input type="date" value={dateTo} min={dateFrom || undefined} onChange={(event) => { setDateTo(event.target.value); setPage(1); }} /></label></div>}
-        </div>
+        </ExpandableFilters>
         {error && <p className="seller-orders-error" role="alert">{error} {orders.length === 0 && !loading && <button type="button" onClick={() => void refreshOrders()}>Try again</button>}</p>}
         {loading ? <LoadingSkeleton variant="table" count={5} columns={7} label="Loading seller orders" />
             : error && orders.length === 0 ? null
@@ -468,7 +476,7 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                             <td><span className="seller-order-cell-icon"><OrderDetailIcon kind="livestock" /><span>{order.items.map((item) => `${item.quantity} ${item.pricing_type === 'PER_KILO' ? 'kg' : 'head'} ${item.listing?.name ?? 'Removed listing'}`).join(', ')}</span></span></td>
                             <td>{amount(order.total_amount)}</td>
                             <td><span className={`seller-order-status status-${displayOrderStatus(order).toLowerCase().replaceAll(' ', '_')}`}>{displayOrderStatus(order)}</span></td>
-                            <td><button className="seller-order-view" type="button" onClick={() => void openOrder(order.id)}>{order.status === 'PENDING_CONFIRMATION' ? 'Review' : 'View details'}</button></td>
+                            <td><ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => void openOrder(order.id)} /></td>
                         </tr>)}</tbody>
                     </table></div>
                     <div className="seller-order-cards">{visibleOrders.map((order) => <article className="seller-order-card" key={`card-${order.id}`}>
@@ -479,7 +487,7 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                             <div><dt><OrderDetailIcon kind="livestock" />Livestock</dt><dd>{order.items.map((item) => `${item.quantity} ${item.pricing_type === 'PER_KILO' ? 'kg' : 'head'} ${item.listing?.name ?? 'Removed listing'}`).join(', ')}</dd></div>
                             <div><dt>Total</dt><dd>{amount(order.total_amount)}</dd></div>
                         </dl>
-                        <button className="seller-order-view" type="button" onClick={() => void openOrder(order.id)}>{order.status === 'PENDING_CONFIRMATION' ? 'Review order' : 'View details'}</button>
+                        <ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => void openOrder(order.id)} />
                     </article>)}</div>
                     <div className="seller-orders-pagination">
                         <span>Showing {(page - 1) * ordersPerPage + 1}–{Math.min(page * ordersPerPage, sortedOrders.length)} of {sortedOrders.length} orders</span>
@@ -512,7 +520,7 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                                         ? <p role="status">Rider assignment begins when the order is ready for pickup{delivery?.status ? ` · ${formatStatus(delivery.status)}` : ''}.</p>
                                         : <><p role="status">No verified, available rider with a recent location is within the configured assignment distance yet{delivery?.status ? ` · ${formatStatus(delivery.status)}` : ''}. Nearby riders should refresh their location while available.</p><button type="button" className="seller-order-retry" onClick={() => void retryRiderAssignment()} disabled={saving}>{saving ? 'Retrying...' : 'Retry rider assignment'}</button></>}
                     </section>
-                    <section className="seller-order-receipt buyer-order-receipt seller-order-receipt-print" aria-labelledby="seller-order-receipt-title">
+                    <section ref={sellerReceiptRef} className="seller-order-receipt buyer-order-receipt seller-order-receipt-print" aria-labelledby="seller-order-receipt-title">
                         <header className="seller-receipt-brand">
                             <span className="seller-receipt-brand-mark">FARM<span>GATE</span></span>
                             <p className="eyebrow">Order receipt</p>
@@ -566,7 +574,11 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                         <footer className="seller-receipt-footer">Generated by Farmgate · {new Date().toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila' })} (Asia/Manila)</footer>
                         {pickupCodeError && <p className="seller-orders-error seller-receipt-screen-action" role="alert">{pickupCodeError}</p>}
                         <div className="buyer-order-receipt-actions seller-receipt-screen-action">
-                            <button className="buyer-order-receipt-done" type="button" disabled={pickupCodeLoading} onClick={() => void printReceipt()}>{pickupCodeLoading ? 'Preparing receipt…' : 'Print receipt'}</button>
+                            <button className="buyer-order-receipt-done" type="button" onClick={() => {
+                                const receipt = sellerReceiptRef.current;
+                                if (receipt) downloadReceipt(receipt, `Farmgate_Order_${selectedOrder.order_reference}.html`);
+                            }}>Download receipt (HTML)</button>
+                            <button className="buyer-order-receipt-done" type="button" disabled={pickupCodeLoading} onClick={() => void printReceipt()}>{pickupCodeLoading ? 'Preparing receipt…' : 'Print / save as PDF'}</button>
                         </div>
                     </section>
                     {delivery && <DeliveryTrackingPanel

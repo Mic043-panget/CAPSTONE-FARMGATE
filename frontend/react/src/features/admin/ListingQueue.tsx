@@ -2,6 +2,7 @@ import React from 'react';
 import { ViewDetailsAction } from '../../shared/components/Button';
 import api, { initializeCsrf } from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { showSuccess } from '../../lib/alerts';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
 import { useAccessibleDialog } from '../../shared/hooks/useAccessibleDialog';
@@ -144,12 +145,16 @@ export function ListingQueue({ onError, onOpenCategories, initialListingId, onIn
 
     return <section className="admin-section listing-queue admin-listings-panel" aria-labelledby="admin-listings-title">
         <div className="admin-section-heading"><div><p className="eyebrow">Moderation</p><h2 id="admin-listings-title">Livestock listings</h2></div><div className="listing-queue-heading-actions"><button className="listing-queue-categories-button" type="button" onClick={onOpenCategories}><span aria-hidden="true">▦</span>Categories</button><span className="record-count">{loading ? 'Loading…' : loadError ? 'Unavailable' : `${total} records`}</span></div></div>
-        <div className="listing-queue-filters">
+        <ExpandableFilters
+            className="listing-queue-filters"
+            activeFilterCount={Number(Boolean(categoryId)) + Number(status !== 'PENDING_REVIEW' && !moderationStatus) + Number(Boolean(moderationStatus))}
+            onReset={() => { setCategoryId(''); setStatus('PENDING_REVIEW'); setModerationStatus(''); setPage(1); }}
+        >
             <label>Category<select value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setPage(1); }}><option value="">All categories</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
             <label>Listing status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="ALL">All statuses</option><option value="PENDING_REVIEW">Pending review</option><option value="ACTIVE">Active</option><option value="REJECTED">Rejected</option></select></label>
             <label>AI result<select value={moderationStatus} onChange={(event) => { const value = event.target.value; setModerationStatus(value); if (value) setStatus(''); setPage(1); }}><option value="">All AI results</option><option value="PROCESSING">Processing</option><option value="AUTO_APPROVED">Auto-approved</option><option value="AUTO_REJECTED">Auto-rejected</option><option value="MANUAL_REVIEW">Needs review</option><option value="FLAGGED">Flagged / rejected suggestion</option><option value="FAILED">AI unavailable/error</option></select></label>
             <label>Sort<select value={`${sort}:${direction}`} onChange={(event) => { const [nextSort, nextDirection] = event.target.value.split(':'); setSort(nextSort); setDirection(nextDirection as 'asc' | 'desc'); setPage(1); }}><option value="created_at:desc">Newest first</option><option value="created_at:asc">Oldest first</option><option value="name:asc">Name A–Z</option><option value="name:desc">Name Z–A</option><option value="status:asc">Status A–Z</option><option value="quantity:desc">Quantity high–low</option><option value="quantity:asc">Quantity low–high</option></select></label>
-        </div>
+        </ExpandableFilters>
         <div className="list-tools listing-queue-search-row">
             <label className="control-search"><span className="sr-only">Search livestock listings</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" strokeWidth="1.8" /><path d="m16 16 4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search listings..." /></label>
             <button className="listing-queue-mobile-categories listing-queue-categories-button" type="button" onClick={onOpenCategories}><span aria-hidden="true">▦</span>Categories</button>
@@ -177,7 +182,7 @@ export function ListingQueue({ onError, onOpenCategories, initialListingId, onIn
                                     <button type="button" className="listing-queue-approve" onClick={() => void review(listing, 'ACTIVE')}>Approve</button>
                                     <button type="button" className="listing-queue-reject" onClick={() => void review(listing, 'REJECTED')}>Reject</button>
                                 </div>}
-                                <ViewDetailsAction className="listing-queue-view-details" contextLabel={`listing ${listing.name}`} onClick={() => void openDetails(listing.id)} loading={detailLoading} />
+                                <ViewDetailsAction contextLabel={`listing ${listing.name}`} onClick={() => void openDetails(listing.id)} loading={detailLoading} />
                                 {listing.status === 'PENDING_REVIEW' && <details className="listing-queue-action-disclosure" onKeyDown={(event) => {
                                         if (event.key === 'Escape') {
                                             event.preventDefault();

@@ -66,6 +66,7 @@ class SystemSettingsService
         'rider_waiting_minutes' => ['default' => 15, 'type' => 'integer', 'category' => 'rider', 'label' => 'Rider waiting threshold'],
         'automatic_rider_assignment_enabled' => ['default' => true, 'type' => 'boolean', 'category' => 'rider', 'label' => 'Automatic rider assignment'],
         'rider_offer_radius_km' => ['default' => 25, 'type' => 'decimal', 'category' => 'rider', 'label' => 'Maximum rider assignment distance'],
+        'qr_location_verification_enabled' => ['default' => true, 'type' => 'boolean', 'category' => 'delivery', 'label' => 'Require location verification for pickup and delivery QR scans'],
         'delivery_verification_radius_meters' => ['default' => 250, 'type' => 'decimal', 'category' => 'delivery', 'label' => 'Delivery QR verification radius (meters)'],
         'rider_offer_expiry_minutes' => ['default' => 10, 'type' => 'integer', 'category' => 'rider', 'label' => 'Rider offer expiry'],
         'maximum_rider_assignment_attempts' => ['default' => 3, 'type' => 'integer', 'category' => 'rider', 'label' => 'Maximum rider assignment attempts'],

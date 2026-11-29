@@ -3,12 +3,16 @@
 namespace App\Models;
 
 use App\Enums\ListingStatus;
+use App\Enums\OrderStatus;
 use App\Enums\PricingType;
+use App\Enums\ReviewStatus;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\DB;
 
 class LivestockListing extends Model
 {
@@ -60,5 +64,54 @@ class LivestockListing extends Model
     public function interests(): HasMany
     {
         return $this->hasMany(Interest::class);
+    }
+
+    public function scopeWithMarketplaceMetrics(Builder $query): Builder
+    {
+        if ($query->getQuery()->columns === null) {
+            $query->select('livestock_listings.*');
+        }
+
+        $completedOrders = DB::table('order_items')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereColumn('order_items.listing_id', 'livestock_listings.id')
+            ->whereNull('order_items.deleted_at')
+            ->whereNull('orders.deleted_at')
+            ->where('orders.status', OrderStatus::COMPLETED->value)
+            ->selectRaw('COUNT(DISTINCT orders.id)');
+
+        $publishedReviews = DB::table('reviews')
+            ->where('reviews.status', ReviewStatus::PUBLISHED->value)
+            ->whereNull('reviews.deleted_at')
+            ->where(function ($reviewQuery): void {
+                $reviewQuery->whereColumn('reviews.listing_id', 'livestock_listings.id')
+                    ->orWhere(function ($legacyQuery): void {
+                        $legacyQuery->whereNull('reviews.listing_id')
+                            ->whereExists(function ($orderItems): void {
+                                $orderItems->selectRaw('1')
+                                    ->from('order_items')
+                                    ->join('orders', 'orders.id', '=', 'order_items.order_id')
+                                    ->whereColumn('order_items.order_id', 'reviews.order_id')
+                                    ->whereColumn('order_items.listing_id', 'livestock_listings.id')
+                                    ->whereNull('order_items.deleted_at')
+                                    ->whereNull('orders.deleted_at');
+                            });
+                    });
+            });
+
+        return $query
+            ->selectSub($completedOrders, 'completed_orders_count')
+            ->selectSub((clone $publishedReviews)->selectRaw('COUNT(*)'), 'review_count')
+            ->selectSub((clone $publishedReviews)->selectRaw('AVG(reviews.rating)'), 'rating_average');
+    }
+
+    public function normalizeMarketplaceMetrics(): void
+    {
+        $this->setAttribute('completed_orders_count', (int) $this->completed_orders_count);
+        $this->setAttribute('review_count', (int) $this->review_count);
+        $this->setAttribute(
+            'rating_average',
+            $this->rating_average === null ? null : round((float) $this->rating_average, 1),
+        );
     }
 }

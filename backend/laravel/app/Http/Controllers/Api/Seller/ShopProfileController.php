@@ -441,6 +441,11 @@ class ShopProfileController extends Controller
                     now()->addMinutes(5),
                     ['seller' => $seller->id],
                 ),
+                'download_url' => URL::temporarySignedRoute(
+                    'admin.seller-verification-document',
+                    now()->addMinutes(5),
+                    ['seller' => $seller->id, 'original' => 1],
+                ),
             ] : null,
             'audit_history' => AuditLog::query()
                 ->with('actor:id,name')

@@ -10,6 +10,7 @@ use App\Enums\Role;
 use App\Models\Category;
 use App\Models\LivestockListing;
 use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\Review;
 use App\Models\SellerPromotion;
 use App\Models\User;
@@ -28,6 +29,12 @@ class PublicSellerShopTest extends TestCase
             'phone' => '09171234567',
             'address' => 'Private residential street address',
             'is_verified' => true,
+            'latitude' => 12.6,
+            'longitude' => 121.1,
+            'pickup_location_confirmed' => true,
+            'pickup_barangay' => 'San Isidro',
+            'pickup_city_municipality' => 'Bongabong',
+            'pickup_province' => 'Oriental Mindoro',
         ]);
         $category = Category::create(['name' => 'Goats', 'slug' => 'shop-goats']);
         $listing = $this->listing($seller, $category, 'Boer Goat', ListingStatus::ACTIVE, 5, 120);
@@ -51,6 +58,14 @@ class PublicSellerShopTest extends TestCase
             'seller_id' => $seller->id,
             'status' => OrderStatus::COMPLETED,
             'total_amount' => 120,
+        ]);
+        OrderItem::create([
+            'order_id' => $order->id,
+            'listing_id' => $listing->id,
+            'quantity' => 1,
+            'unit_price' => 120,
+            'total_amount' => 120,
+            'pricing_type' => PricingType::PER_HEAD,
         ]);
         Review::create([
             'order_id' => $order->id,
@@ -85,6 +100,10 @@ class PublicSellerShopTest extends TestCase
             ->assertJsonPath('listings.total', 1)
             ->assertJsonPath('listings.data.0.id', $listing->id)
             ->assertJsonPath('listings.data.0.current_price', '108.00')
+            ->assertJsonPath('listings.data.0.completed_orders_count', 1)
+            ->assertJsonPath('listings.data.0.rating_average', 5)
+            ->assertJsonPath('listings.data.0.review_count', 1)
+            ->assertJsonPath('listings.data.0.public_pickup_location.city_municipality', 'Bongabong')
             ->assertJsonPath('categories.0.name', 'Goats')
             ->assertJsonPath('promotions.0.name', 'Healthy herd offer')
             ->assertJsonPath('promotions.0.status', 'ACTIVE')
@@ -93,6 +112,8 @@ class PublicSellerShopTest extends TestCase
             ->assertJsonPath('reviews.data.0.comment', 'Healthy livestock.')
             ->assertJsonMissing(['phone' => '09171234567'])
             ->assertJsonMissing(['address' => 'Private residential street address'])
+            ->assertJsonMissing(['latitude' => 12.6])
+            ->assertJsonMissing(['longitude' => 121.1])
             ->assertJsonMissing(['comment' => 'Hidden until moderation.']);
 
         $this->assertArrayNotHasKey('email', $response->json('seller'));

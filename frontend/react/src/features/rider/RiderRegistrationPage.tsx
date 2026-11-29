@@ -6,6 +6,7 @@ import { email as validateEmail } from '../../shared/validation';
 import { RiderDashboard } from './RiderDashboard';
 import { IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
 
 type Policy = {
     minimum_password_length: number;
@@ -18,7 +19,7 @@ type Policy = {
     missing_documents: string[];
     status_message: string | null;
 };
-type RiderDocument = { id: number; document_type: string; original_name: string; mime_type: string; size: number; view_url: string };
+type RiderDocument = { id: number; document_type: string; original_name: string; mime_type: string; size: number; view_url: string; download_url: string };
 type ApplicationHistory = { id: number; from_status: string | null; to_status: string; action: string; reason: string | null; actor: string | null; created_at: string };
 type Application = {
     id: number;
@@ -213,7 +214,7 @@ function ApplicantStatus({ application, onRefresh, refreshing }: { application: 
         {application.status === 'SUBMITTED' && <p className="rider-registration-note" role="status">Application received. Your reference is <strong>{application.application_reference}</strong>. Keep it for your records.</p>}
         {application.submitted_at && <p>Submitted {new Date(application.submitted_at).toLocaleString()}</p>}
         <button type="button" className="rider-status-refresh" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh application status'}</button>
-        {!!application.documents.length && <div><h2>Submitted documents</h2><ul className="rider-applicant-documents">{application.documents.map((document) => <li key={document.id}><span>{statusLabel(document.document_type)} · {document.original_name}</span><a href={document.view_url} target="_blank" rel="noreferrer">View protected document</a></li>)}</ul><small>These private links expire after five minutes. Do not share them.</small></div>}
+        {!!application.documents.length && <div><h2>Submitted documents</h2><ul className="rider-applicant-documents">{application.documents.map((document) => <li key={document.id}><span>{statusLabel(document.document_type)} · {document.original_name}</span><PrivateFileViewer url={document.view_url} downloadUrl={document.download_url} fileName={document.original_name} mimeType={document.mime_type} title={`${statusLabel(document.document_type)} document`} /></li>)}</ul><small>Protected links expire after five minutes. Do not share them.</small></div>}
         <section><h2>Application history</h2><ol className="rider-application-history">{application.history.map((entry) => <li key={entry.id}><strong>{statusLabel(entry.to_status)}</strong><span>{entry.actor ?? 'Farmgate'} · {new Date(entry.created_at).toLocaleString()}</span>{entry.reason && <p>{entry.reason}</p>}</li>)}</ol></section>
         <p className="rider-registration-note">Policy acknowledgments recorded: privacy {application.privacy_policy_version}, terms {application.terms_version}, safety {application.safety_policy_version}, retention {application.retention_policy_version ?? 'legacy'} · {new Date(application.privacy_accepted_at).toLocaleString()}.</p>
         {application.optional_updates_consent && <p className="rider-registration-note">You opted in to optional rider updates on {application.optional_updates_consented_at ? new Date(application.optional_updates_consented_at).toLocaleString() : 'the application date'}.</p>}

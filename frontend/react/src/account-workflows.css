@@ -19,6 +19,7 @@
     padding: 0.65rem 0.75rem;
     width: 100%;
 }
+.password-reset-form input[aria-invalid='true'], .password-reset-page input[aria-invalid='true'] { border-color: #c0392b; box-shadow: 0 0 0 2px rgb(192 57 43 / 10%); }
 .password-reset-form form > button, .password-reset-page form > button {
     background: var(--ink);
     border: 0;

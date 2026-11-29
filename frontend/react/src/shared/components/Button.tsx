@@ -56,38 +56,65 @@ export function Button({
 }
 
 type ViewDetailsActionProps = {
-    onClick: React.MouseEventHandler<HTMLButtonElement>;
+    onClick?: React.MouseEventHandler<HTMLButtonElement>;
     contextLabel: string;
-    trailingIcon?: React.ReactNode;
     expanded?: boolean;
     controls?: string;
     disabled?: boolean;
     loading?: boolean;
-    className?: string;
+    role?: React.AriaRole;
+    hasPopup?: 'dialog' | 'menu';
+    asSummary?: boolean;
+    disclosure?: boolean;
+    iconVariant?: 'default' | 'eye';
 };
 
 export function ViewDetailsAction({
     onClick,
     contextLabel,
-    trailingIcon,
     expanded,
     controls,
     disabled,
     loading,
-    className,
+    role,
+    hasPopup,
+    asSummary,
+    disclosure,
+    iconVariant = 'default',
 }: ViewDetailsActionProps) {
-    const label = expanded ? 'Hide details' : 'View details';
+    const isDisclosure = disclosure ?? expanded !== undefined;
+    const content = <>
+        {loading
+            ? <span className="farmgate-view-details-spinner" aria-hidden="true" />
+            : isDisclosure
+            ? iconVariant === 'eye'
+                ? <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z" />
+                    <circle cx="12" cy="12" r="2.5" />
+                </svg>
+                : <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={expanded ? 'is-expanded' : ''}>
+                    <path d="m6 9 6 6 6-6" />
+                </svg>
+            : <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h5" />
+            </svg>}
+        <span>{disclosure ? expanded ? 'Hide details' : 'View details' : 'View full details'}</span>
+    </>;
 
-    return <Button
-        variant="subtle"
-        size="sm"
-        className={className}
+    if (asSummary) {
+        return <summary className="farmgate-view-details-button" aria-label={`View full details for ${contextLabel}`}>{content}</summary>;
+    }
+
+    return <button
+        type="button"
+        className="farmgate-view-details-button"
         onClick={onClick}
-        disabled={disabled}
-        loading={loading}
-        trailingIcon={trailingIcon}
-        aria-label={`${label} for ${contextLabel}`}
+        disabled={disabled || loading}
+        aria-label={`${isDisclosure ? expanded ? 'Hide details' : 'View details' : 'View full details'} for ${contextLabel}`}
         aria-expanded={expanded}
         aria-controls={controls}
-    >{label}</Button>;
+        aria-busy={loading || undefined}
+        aria-haspopup={hasPopup}
+        role={role}
+    >{content}</button>;
 }

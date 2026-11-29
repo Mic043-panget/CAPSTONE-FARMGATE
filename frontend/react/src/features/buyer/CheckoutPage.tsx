@@ -6,6 +6,17 @@ import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 
 const LocationMap = React.lazy(() => import('../../shared/components/LocationMap').then((module) => ({ default: module.LocationMap })));
 
+import { useFormValidation } from '../../shared/hooks/useFormValidation';
+import { philippineMobileNumber, required } from '../../shared/validation';
+
+function quantityDraftError(value: string | undefined, maximum: number): string | null {
+    if (value === undefined) return null;
+    const quantity = Number(value);
+    return Number.isInteger(quantity) && quantity >= 1 && quantity <= maximum
+        ? null
+        : `Enter a whole number from 1 to ${maximum}.`;
+}
+
 type CheckoutAddress = {
     id: number;
     label: string;
@@ -55,6 +66,7 @@ type CheckoutPageProps = {
     user: User;
     buyNow: BuyNowSelection;
     onCancel: () => void;
+    onManageAddresses: () => void;
     onComplete: (orderId: number, fromCart: boolean) => void;
     onError: (message: string) => void;
 };
@@ -108,7 +120,7 @@ function peso(amount: number | string): string {
     return `₱${Number(amount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: CheckoutPageProps) {
+export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComplete, onError }: CheckoutPageProps) {
     const [deliveryMethod, setDeliveryMethod] = React.useState<DeliveryMethod>('SELF_PICKUP');
     const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>('COD');
     const [addresses, setAddresses] = React.useState<CheckoutAddress[]>([]);
@@ -229,12 +241,64 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
 
     const subtotal = items.reduce((total, item) => total + item.quantity * item.unit_price, 0);
     const requiredAddress = deliveryMethod !== 'SELF_PICKUP';
+    const checkoutValidationRef = React.useRef<HTMLDivElement>(null);
+    const checkoutValues = {
+        phone_number: shippingAddress.phone_number,
+        city_municipality: shippingAddress.city_municipality,
+        barangay: shippingAddress.barangay,
+        postal_code: shippingAddress.postal_code,
+        street_address: shippingAddress.street_address,
+        locationConfirmed,
+    };
+    const checkoutValidation = useFormValidation(checkoutValues, {
+        rules: {
+            phone_number: (value) => requiredAddress ? philippineMobileNumber(value) : null,
+            city_municipality: (value) => requiredAddress ? required(value, 'City/Municipality') : null,
+            barangay: (value) => requiredAddress ? required(value, 'Barangay') : null,
+            postal_code: (value) => requiredAddress ? required(value, 'Postal code') : null,
+            street_address: (value) => requiredAddress ? required(value, 'Street address') : null,
+            locationConfirmed: () => locationConfirmed
+                && Number.isFinite(shippingAddress.latitude)
+                && Number.isFinite(shippingAddress.longitude)
+                ? null
+                : requiredAddress
+                    ? 'Pin your exact delivery location on the map so the delivery fee can be calculated.'
+                    : 'Pin or select your location so the seller-to-buyer route can be shown on your order.',
+        },
+        fieldNameMap: {
+            'shipping_address.phone_number': 'phone_number',
+            'shipping_address.city_municipality': 'city_municipality',
+            'shipping_address.barangay': 'barangay',
+            'shipping_address.postal_code': 'postal_code',
+            'shipping_address.street_address': 'street_address',
+            'shipping_address.latitude': 'locationConfirmed',
+            'shipping_address.longitude': 'locationConfirmed',
+            'buyer_location.phone_number': 'phone_number',
+            'buyer_location.city_municipality': 'city_municipality',
+            'buyer_location.barangay': 'barangay',
+            'buyer_location.postal_code': 'postal_code',
+            'buyer_location.street_address': 'street_address',
+            'buyer_location.latitude': 'locationConfirmed',
+            'buyer_location.longitude': 'locationConfirmed',
+            latitude: 'locationConfirmed',
+            longitude: 'locationConfirmed',
+        },
+        formRef: checkoutValidationRef,
+    });
+    let checkoutHasFieldErrors = false;
 
     function updateAddress<K extends keyof ShippingAddress>(key: K, value: ShippingAddress[K]) {
+        if (key === 'phone_number') checkoutValidation.markFieldChanged('phone_number');
+        if (key === 'city_municipality') checkoutValidation.markFieldChanged('city_municipality');
+        if (key === 'barangay') checkoutValidation.markFieldChanged('barangay');
+        if (key === 'postal_code') checkoutValidation.markFieldChanged('postal_code');
+        if (key === 'street_address') checkoutValidation.markFieldChanged('street_address');
         setShippingAddress((current) => ({ ...current, [key]: value }));
+        setError('');
     }
 
     function updateQuantity(item: CheckoutLine, value: string) {
+        setError('');
         setQuantityDrafts((current) => ({ ...current, [item.listing_id]: value }));
         const quantity = Number(value);
         if (!Number.isInteger(quantity) || quantity < 1 || quantity > item.available_quantity) return;
@@ -252,34 +316,48 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
     function selectSavedAddress(address: CheckoutAddress) {
         setShippingAddress({ ...address, address_line2: address.address_line2 ?? '', delivery_notes: address.delivery_notes ?? '' });
         setLocationConfirmed(true);
+        checkoutValidation.markFieldChanged('phone_number');
+        checkoutValidation.markFieldChanged('city_municipality');
+        checkoutValidation.markFieldChanged('barangay');
+        checkoutValidation.markFieldChanged('postal_code');
+        checkoutValidation.markFieldChanged('street_address');
+        checkoutValidation.markFieldChanged('locationConfirmed');
+        setError('');
     }
 
     function updateCity(city: string) {
+        checkoutValidation.markFieldChanged('city_municipality');
+        checkoutValidation.markFieldChanged('barangay');
+        checkoutValidation.markFieldChanged('postal_code');
         setShippingAddress((current) => ({ ...current, city_municipality: city, barangay: '', postal_code: postalCodes[city] ?? current.postal_code }));
+        setError('');
     }
 
     function validateCheckout(): string | null {
+        checkoutHasFieldErrors = false;
         if (!items.length) return 'There is no livestock in your order.';
-        if (items.some((item) => !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > item.available_quantity)) return 'Choose a valid quantity for every livestock listing before continuing.';
-        if (!requiredAddress) {
-            if (!locationConfirmed || !Number.isFinite(shippingAddress.latitude) || !Number.isFinite(shippingAddress.longitude)) return 'Pin or select your location so the seller-to-buyer route can be shown on your order.';
-            return null;
+        if (items.some((item) => !Number.isInteger(item.quantity)
+            || item.quantity < 1
+            || item.quantity > item.available_quantity
+            || quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity) !== null)) {
+            return 'Choose a valid quantity for every livestock listing before continuing.';
         }
-        if (!shippingAddress.phone_number.trim()) return 'Enter a phone number for delivery.';
-        if (!/^(09\d{9}|\+639\d{9})$/.test(shippingAddress.phone_number.replace(/[\s()-]/g, ''))) return 'Use a valid Philippine mobile number (09XXXXXXXXX or +639XXXXXXXXX).';
-        if (!shippingAddress.city_municipality || !shippingAddress.barangay || !shippingAddress.postal_code || !shippingAddress.street_address.trim()) return 'Complete the delivery address, including barangay and street address.';
-        if (!locationConfirmed || !Number.isFinite(shippingAddress.latitude) || !Number.isFinite(shippingAddress.longitude)) return 'Pin your exact delivery location on the map so the delivery fee can be calculated.';
-        if (!quote) return error || 'Delivery fees are not available yet. Check that the seller has saved a pickup location.';
+        const formValidation = checkoutValidation.validateForm();
+        if (!formValidation.isValid) {
+            checkoutHasFieldErrors = true;
+            return Object.values(formValidation.errors)[0] ?? 'Review the highlighted checkout information.';
+        }
+        if (requiredAddress && !quote) return error || 'Delivery fees are not available yet. Check that the seller has saved a pickup location.';
         return null;
     }
 
     async function placeOrder() {
         const validationMessage = validateCheckout();
         if (validationMessage) {
-            setError(validationMessage);
-            showError(validationMessage);
+            setError(checkoutHasFieldErrors ? '' : validationMessage);
             return;
         }
+        const submittedValues = { ...checkoutValues };
 
         if (paymentMethod === 'COD') {
             const confirmed = await confirmAction({ title: 'Place your order?', text: 'The order will be sent to the seller for confirmation. Pay in cash when your livestock arrives or is collected.', confirmText: 'Place order' });
@@ -317,12 +395,17 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
             showSuccess(`Order ${response.data.order.order_reference} placed for seller confirmation.`);
             onComplete(response.data.order.id, !buyNow);
         } catch (requestError: any) {
-            const message = requestError.userMessage
+            const fallbackMessage = requestError.userMessage
                 ?? requestError.response?.data?.errors?.delivery_location?.[0]
                 ?? requestError.response?.data?.message
                 ?? 'Checkout could not be completed.';
-            setError(message);
-            onError(message);
+            const appliedErrors = checkoutValidation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                submittedValues,
+                fallbackMessage,
+            );
+            setError(appliedErrors.formMessage ?? '');
+            if (appliedErrors.formMessage) onError(appliedErrors.formMessage);
             if (requiredAddress && requestError.response?.status === 409) {
                 setQuote(null);
                 setQuoteUpdateNotice('The delivery location or fee changed. Review the refreshed distance and total, then place the order again.');
@@ -344,7 +427,7 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
                 {index < steps.length - 1 && <span className="buyer-checkout-progress-line" />}
             </React.Fragment>)}
         </nav>
-        {loading ? <LoadingSkeleton variant="detail" count={2} label="Loading checkout details" /> : <div className="buyer-checkout-layout">
+        {loading ? <LoadingSkeleton variant="detail" count={2} label="Loading checkout details" /> :         <div ref={checkoutValidationRef} className="buyer-checkout-layout">
             <section className="buyer-checkout-main">
                 <div className="buyer-checkout-section">
                     <header><h2>Personal &amp; Shipping Information</h2><p>Enter your details and delivery address</p></header>
@@ -353,13 +436,13 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
                         <div className="buyer-checkout-form-grid">
                             <label className="buyer-checkout-form-field">Full Name<input id="input-name" value={user.name} readOnly /></label>
                             <label className="buyer-checkout-form-field">Email Address<input id="input-email" type="email" value={user.email} readOnly /></label>
-                            <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Phone Number<input id="input-phone" type="tel" inputMode="tel" value={shippingAddress.phone_number} onChange={(event) => updateAddress('phone_number', event.target.value)} placeholder="09XXXXXXXXX or +639XXXXXXXXX" /><small>Format: 09XXXXXXXXX or +639XXXXXXXXX</small></label>
+                            <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Phone Number<input id="input-phone" name="phone_number" type="tel" inputMode="tel" value={shippingAddress.phone_number} onChange={(event) => updateAddress('phone_number', event.target.value)} placeholder="09XXXXXXXXX or +639XXXXXXXXX" aria-invalid={Boolean(checkoutValidation.errors.phone_number)} aria-describedby={checkoutValidation.errors.phone_number ? 'buyer-checkout-phone-error' : undefined} />{checkoutValidation.errors.phone_number && <span id="buyer-checkout-phone-error" className="field-error" role="status">{checkoutValidation.errors.phone_number}</span>}<small>Format: 09XXXXXXXXX or +639XXXXXXXXX</small></label>
                         </div>
                     </div>
                     <section className="buyer-checkout-addresses">
                         <div className="buyer-checkout-subheading"><h3>Shipping Address</h3><div className="buyer-checkout-address-actions">
                             {addresses.length > 0 && <button type="button" className="buyer-checkout-muted-button" onClick={() => setShowSavedAddresses((visible) => !visible)}>{showSavedAddresses ? 'Hide' : 'Show'} Saved ({addresses.length})</button>}
-                            <button type="button" className="buyer-checkout-muted-button" onClick={onCancel}>Manage</button>
+                            <button type="button" className="buyer-checkout-muted-button" onClick={onManageAddresses}>Manage</button>
                         </div></div>
                         {showSavedAddresses && addresses.length > 0 && <div className="buyer-checkout-address-list">{addresses.map((address) => {
                             const selected = address.latitude === shippingAddress.latitude && address.longitude === shippingAddress.longitude && address.street_address === shippingAddress.street_address;
@@ -369,19 +452,23 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
                         })}</div>}
                         <div className="buyer-checkout-form-grid buyer-checkout-address-form">
                             <label className="buyer-checkout-form-field">Province<select value={shippingAddress.province} onChange={(event) => updateAddress('province', event.target.value)}><option value="Oriental Mindoro">Oriental Mindoro</option></select></label>
-                            <label className="buyer-checkout-form-field">City/Municipality<select value={shippingAddress.city_municipality} onChange={(event) => updateCity(event.target.value)}>{cities.map((city) => <option key={city} value={city}>{city}</option>)}</select></label>
-                            <label className="buyer-checkout-form-field">Barangay{shippingAddress.city_municipality === 'Bongabong' ? <select value={shippingAddress.barangay} onChange={(event) => updateAddress('barangay', event.target.value)} required={requiredAddress}><option value="">-- Select Barangay --</option>{bongabongBarangays.map((barangay) => <option key={barangay} value={barangay}>{barangay}</option>)}</select> : <input value={shippingAddress.barangay} onChange={(event) => updateAddress('barangay', event.target.value)} placeholder="Barangay" required={requiredAddress} />}</label>
-                            <label className="buyer-checkout-form-field">Zip Code<input value={shippingAddress.postal_code} onChange={(event) => updateAddress('postal_code', event.target.value)} placeholder="Postal code" /><small>Automatically filled based on city (you can edit if needed)</small></label>
-                            <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Street Address / House No.<input value={shippingAddress.street_address} onChange={(event) => updateAddress('street_address', event.target.value)} placeholder="House No., Street Name, Subdivision" required={requiredAddress} /></label>
+                            <label className="buyer-checkout-form-field">City/Municipality<select name="city_municipality" value={shippingAddress.city_municipality} onChange={(event) => updateCity(event.target.value)} aria-invalid={Boolean(checkoutValidation.errors.city_municipality)} aria-describedby={checkoutValidation.errors.city_municipality ? 'buyer-checkout-city-error' : undefined}>{cities.map((city) => <option key={city} value={city}>{city}</option>)}</select>{checkoutValidation.errors.city_municipality && <span id="buyer-checkout-city-error" className="field-error" role="status">{checkoutValidation.errors.city_municipality}</span>}</label>
+                            <label className="buyer-checkout-form-field">Barangay{shippingAddress.city_municipality === 'Bongabong' ? <select name="barangay" value={shippingAddress.barangay} onChange={(event) => updateAddress('barangay', event.target.value)} required={requiredAddress} aria-invalid={Boolean(checkoutValidation.errors.barangay)} aria-describedby={checkoutValidation.errors.barangay ? 'buyer-checkout-barangay-error' : undefined}><option value="">-- Select Barangay --</option>{bongabongBarangays.map((barangay) => <option key={barangay} value={barangay}>{barangay}</option>)}</select> : <input name="barangay" value={shippingAddress.barangay} onChange={(event) => updateAddress('barangay', event.target.value)} placeholder="Barangay" required={requiredAddress} aria-invalid={Boolean(checkoutValidation.errors.barangay)} aria-describedby={checkoutValidation.errors.barangay ? 'buyer-checkout-barangay-error' : undefined} />}{checkoutValidation.errors.barangay && <span id="buyer-checkout-barangay-error" className="field-error" role="status">{checkoutValidation.errors.barangay}</span>}</label>
+                            <label className="buyer-checkout-form-field">Zip Code<input name="postal_code" value={shippingAddress.postal_code} onChange={(event) => updateAddress('postal_code', event.target.value)} placeholder="Postal code" aria-invalid={Boolean(checkoutValidation.errors.postal_code)} aria-describedby={checkoutValidation.errors.postal_code ? 'buyer-checkout-postal-error' : undefined} />{checkoutValidation.errors.postal_code && <span id="buyer-checkout-postal-error" className="field-error" role="status">{checkoutValidation.errors.postal_code}</span>}<small>Automatically filled based on city (you can edit if needed)</small></label>
+                            <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Street Address / House No.<input name="street_address" value={shippingAddress.street_address} onChange={(event) => updateAddress('street_address', event.target.value)} placeholder="House No., Street Name, Subdivision" required={requiredAddress} aria-invalid={Boolean(checkoutValidation.errors.street_address)} aria-describedby={checkoutValidation.errors.street_address ? 'buyer-checkout-street-error' : undefined} />{checkoutValidation.errors.street_address && <span id="buyer-checkout-street-error" className="field-error" role="status">{checkoutValidation.errors.street_address}</span>}</label>
                             <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Additional Info (Optional)<input value={shippingAddress.address_line2 ?? ''} onChange={(event) => updateAddress('address_line2', event.target.value)} placeholder="Landmark, building name, floor, etc." /></label>
                         </div>
-                        <button className="buyer-checkout-map-toggle" type="button" aria-expanded={showMap} onClick={() => setShowMap((visible) => !visible)}>⌖ &nbsp; Pin Your Exact Location{requiredAddress ? ' (Required for delivery)' : ' (Required for your order)'}</button>
+                        <button className="buyer-checkout-map-toggle" type="button" data-validation-name="locationConfirmed" aria-invalid={Boolean(checkoutValidation.errors.locationConfirmed)} aria-expanded={showMap} onClick={() => setShowMap((visible) => !visible)}>⌖ &nbsp; Pin Your Exact Location{requiredAddress ? ' (Required for delivery)' : ' (Required for your order)'}</button>
                         <p className="buyer-checkout-map-help">Your saved or pinned location is included in order details so the seller can see the route, including for self-pickup.</p>
-                        {showMap && <React.Suspense fallback={<p className="buyer-checkout-hint">Loading location map...</p>}><LocationMap latitude={shippingAddress.latitude} longitude={shippingAddress.longitude} onChange={(latitude, longitude) => {
+                        {showMap && <React.Suspense fallback={<p className="buyer-checkout-hint">Loading location map...</p>}><LocationMap latitude={shippingAddress.latitude} longitude={shippingAddress.longitude} showAutoPin onChange={(latitude, longitude) => {
+                            checkoutValidation.markFieldChanged('locationConfirmed');
                             setShippingAddress((address) => ({ ...address, latitude, longitude }));
                             setLocationConfirmed(true);
+                            setError('');
                         }} tooltip="Drag to your exact delivery location" /></React.Suspense>}
-                        {!locationConfirmed && <p className="buyer-checkout-location-required">{requiredAddress ? 'Pin your location before delivery fees can be calculated.' : 'Select a saved address or pin your location to place this order.'}</p>}
+                        {checkoutValidation.errors.locationConfirmed
+                            ? <p className="field-error" role="status">{checkoutValidation.errors.locationConfirmed}</p>
+                            : !locationConfirmed && <p className="buyer-checkout-location-required">{requiredAddress ? 'Pin your location before delivery fees can be calculated.' : 'Select a saved address or pin your location to place this order.'}</p>}
                     </section>
                     <section className="buyer-checkout-choice-section">
                         <header><h2>Payment Method</h2><p>Choose how you want to pay</p></header>
@@ -429,7 +516,8 @@ export function CheckoutPage({ user, buyNow, onCancel, onComplete, onError }: Ch
                 <h3>Your livestock</h3>
                 <div className="buyer-checkout-summary-items">{items.map((item) => <article key={item.listing_id}>
                     <span className="buyer-checkout-item-image">{item.image_url ? <img src={item.image_url} alt="" /> : item.name.slice(0, 1)}</span>
-                    <span className="buyer-checkout-item-name"><strong>{item.name}</strong>{item.original_unit_price !== undefined && <small className="checkout-promotion-note">{item.promotion_name} · <del>{peso(item.original_unit_price)}</del> Save {peso(item.original_unit_price - item.unit_price)} per unit</small>}<small>Price: {peso(item.unit_price)} / {item.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</small><label className="buyer-checkout-quantity">Select {item.pricing_type === 'PER_KILO' ? 'kilograms' : 'number of animals'}<span><input type="number" min={1} max={item.available_quantity} step={1} value={quantityDrafts[item.listing_id] ?? (item.quantity > 0 ? String(item.quantity) : '')} onChange={(event) => updateQuantity(item, event.target.value)} onBlur={() => finishQuantityEdit(item)} aria-label={`Select ${item.pricing_type === 'PER_KILO' ? 'kilograms' : 'number of animals'} for ${item.name}`} />{item.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</span></label><small>{item.quantity} × {peso(item.unit_price)} = {peso(item.quantity * item.unit_price)}</small></span>
+                    <span className="buyer-checkout-item-name"><strong>{item.name}</strong>{item.original_unit_price !== undefined && <small className="checkout-promotion-note">{item.promotion_name} · <del>{peso(item.original_unit_price)}</del> Save {peso(item.original_unit_price - item.unit_price)} per unit</small>}<small>Price: {peso(item.unit_price)} / {item.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</small><label className="buyer-checkout-quantity">Select {item.pricing_type === 'PER_KILO' ? 'kilograms' : 'number of animals'}                    <span><input type="number" name={`quantity_${item.listing_id}`} min={1} max={item.available_quantity} step={1} value={quantityDrafts[item.listing_id] ?? (item.quantity > 0 ? String(item.quantity) : '')} onChange={(event) => updateQuantity(item, event.target.value)} onBlur={() => finishQuantityEdit(item)} aria-label={`Select ${item.pricing_type === 'PER_KILO' ? 'kilograms' : 'number of animals'} for ${item.name}`} aria-invalid={Boolean(quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity))} aria-describedby={quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity) ? `quantity-error-${item.listing_id}` : undefined} />{item.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</span>
+                    {quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity) && <small id={`quantity-error-${item.listing_id}`} className="field-error" role="status">{quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity)}</small>}</label><small>{item.quantity} × {peso(item.unit_price)} = {peso(item.quantity * item.unit_price)}</small></span>
                     <strong>{peso(item.quantity * item.unit_price)}</strong>
                 </article>)}</div>
                 <h3 className="buyer-checkout-summary-heading">Order Summary</h3>

@@ -153,7 +153,7 @@ class ReviewModerationController extends Controller
         abort_unless($media->review_report_id === $report->id, 404);
         $disk = Storage::disk('case_media');
         $previewPath = app(ImageUploadService::class)->previewPath($media->path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $request->boolean('original') && $disk->exists($previewPath);
         $streamPath = $usePreview ? $previewPath : $media->path;
         abort_unless($disk->exists($streamPath), 404, 'The saved report evidence could not be found.');
 

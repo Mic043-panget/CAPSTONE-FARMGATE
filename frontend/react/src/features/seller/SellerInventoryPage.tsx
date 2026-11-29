@@ -2,6 +2,8 @@ import React from 'react';
 import api from '../../lib/api';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
+import { ViewDetailsAction } from '../../shared/components/Button';
 import type { Category } from '../../shared/types';
 
 type Paginated<T> = {
@@ -90,13 +92,12 @@ function formatAmount(value: string | number | null | undefined): string {
     return Number.isFinite(numeric) ? currency.format(numeric) : '—';
 }
 
-function InventoryIcon({ name }: { name: 'search' | 'sort' | 'livestock' | 'close' | 'details' }) {
+function InventoryIcon({ name }: { name: 'search' | 'sort' | 'livestock' | 'close' }) {
     const paths = {
         search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></>,
         sort: <><path d="M8 4v16M4 8l4-4 4 4M16 20V4m-4 12 4 4 4-4" /></>,
         livestock: <><path d="M3.5 13c0-3 2.3-5 5.7-5h6.2l2.1-2 2.2 1.2-.5 2.4c1.3.9 2.3 2.3 2.3 4v2h-2.2v2h-2v-2H8v2H6v-2H3.5z" /><circle cx="14.5" cy="10.8" r=".7" /></>,
         close: <><path d="m6 6 12 12M18 6 6 18" /></>,
-        details: <><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h5" /></>,
     };
 
     return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
@@ -197,15 +198,29 @@ export function SellerInventoryPage({ categories, initialListingKey, onBack }: {
         </header>
 
         <section className="seller-inventory-panel" aria-label="Inventory filters">
-            <div className="seller-inventory-filters">
-                <label className="seller-inventory-search"><span>Search inventory and orders</span><span className="seller-listing-control-input"><InventoryIcon name="search" /><input value={search} onChange={(event) => updateFilter(setSearch, event.target.value)} type="search" placeholder="Listing, order reference, or buyer" /></span></label>
+            <ExpandableFilters
+                className="seller-inventory-filters"
+                toolbarContent={<label className="seller-inventory-search"><span>Search inventory and orders</span><span className="seller-listing-control-input"><InventoryIcon name="search" /><input value={search} onChange={(event) => updateFilter(setSearch, event.target.value)} type="search" placeholder="Listing, order reference, or buyer" /></span></label>}
+                activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(listingKey)) + Number(Boolean(category)) + Number(Boolean(orderStatus)) + Number(Boolean(paymentStatus)) + Number(Boolean(from)) + Number(Boolean(to))}
+                onReset={() => {
+                    setSearch('');
+                    setListingKey('');
+                    setCategory('');
+                    setOrderStatus('');
+                    setPaymentStatus('');
+                    setFrom('');
+                    setTo('');
+                    setInventoryPage(1);
+                    setHistoryPage(1);
+                }}
+            >
                 <label><span>Listing</span><select value={listingKey} onChange={(event) => updateFilter(setListingKey, event.target.value)}><option value="">All listings</option>{data?.listing_options.map((option) => <option value={option.listing_key} key={option.listing_key}>{option.name} · {option.category}</option>)}</select></label>
                 <label><span>Category</span><select value={category} onChange={(event) => updateFilter(setCategory, event.target.value)}><option value="">All categories</option>{categories.map((item) => <option value={item.slug} key={item.slug}>{item.name}</option>)}</select></label>
                 <label><span>Order status</span><select value={orderStatus} onChange={(event) => updateFilter(setOrderStatus, event.target.value)}><option value="">All statuses</option>{orderStatuses.map((status) => <option value={status} key={status}>{formatStatus(status)}</option>)}</select></label>
                 <label><span>Payment status</span><select value={paymentStatus} onChange={(event) => updateFilter(setPaymentStatus, event.target.value)}><option value="">All payments</option>{paymentStatuses.map((status) => <option value={status} key={status}>{formatStatus(status)}</option>)}</select></label>
                 <label><span>From</span><input type="date" value={from} max={to || undefined} onChange={(event) => updateFilter(setFrom, event.target.value)} /></label>
                 <label><span>To</span><input type="date" value={to} min={from || undefined} onChange={(event) => updateFilter(setTo, event.target.value)} /></label>
-            </div>
+            </ExpandableFilters>
         </section>
 
         <section className="seller-inventory-panel" aria-labelledby="seller-inventory-table-title">
@@ -217,7 +232,7 @@ export function SellerInventoryPage({ categories, initialListingKey, onBack }: {
                         <div className="seller-inventory-table-wrap"><table className="seller-inventory-table"><caption className="sr-only">Seller listing inventory and completed sales</caption><thead><tr><th>Listing</th><th>Category</th><th>Available</th><th>Quantity sold</th><th>Sales total</th><th>Last updated</th><th>Details</th></tr></thead><tbody>
                             {inventory.data.map((item) => <tr key={item.listing_key}>
                                 <td data-label="Listing"><span className="seller-inventory-listing">{item.image_url ? <img src={item.image_url} alt="" loading="lazy" /> : <span className="seller-inventory-image-placeholder"><InventoryIcon name="livestock" /></span>}<strong>{item.name}</strong></span></td>
-                                <td data-label="Category">{item.category}</td><td data-label="Available">{item.available_quantity}</td><td data-label="Quantity sold">{item.quantity_sold}</td><td data-label="Sales total"><strong>{formatAmount(item.sales_total)}</strong></td><td data-label="Last updated">{formatDate(item.updated_at)}</td><td data-label="Details"><button className="seller-inventory-details-button" type="button" onClick={() => setSelectedListing(item)}><InventoryIcon name="details" /><span>View full details</span></button></td>
+                                <td data-label="Category">{item.category}</td><td data-label="Available">{item.available_quantity}</td><td data-label="Quantity sold">{item.quantity_sold}</td><td data-label="Sales total"><strong>{formatAmount(item.sales_total)}</strong></td><td data-label="Last updated">{formatDate(item.updated_at)}</td><td data-label="Details"><ViewDetailsAction contextLabel={`listing ${item.name}`} onClick={() => setSelectedListing(item)} /></td>
                             </tr>)}
                         </tbody></table></div>
                         <div className="seller-inventory-pagination"><span>{inventory.from ?? 0}–{inventory.to ?? 0} of {inventory.total} listings</span>{inventory.last_page > 1 && <Pagination page={inventory.current_page} lastPage={inventory.last_page} onChange={setInventoryPage} label="Inventory pages" />}</div>
@@ -231,7 +246,7 @@ export function SellerInventoryPage({ categories, initialListingKey, onBack }: {
                     : history?.data.length ? <>
                         <div className="seller-inventory-history-table-wrap"><table className="seller-inventory-table seller-inventory-history-table"><caption className="sr-only">Order history for your listings</caption><thead><tr><th>Listing / order</th><th>Date</th><th>Quantity</th><th>Buyer</th><th>Order status</th><th>Payment</th><th>Amount</th><th>Details</th></tr></thead><tbody>
                             {history.data.map((item, index) => <tr key={`${item.order_reference}-${item.listing_name}-${index}`}>
-                                <td data-label="Listing / order"><strong>{item.listing_name}</strong><small>{item.order_reference}</small></td><td data-label="Date">{formatDate(item.date)}</td><td data-label="Quantity">{item.quantity}</td><td data-label="Buyer">{item.buyer_name}</td><td data-label="Order status"><span className="seller-inventory-status">{formatStatus(item.order_status)}</span></td><td data-label="Payment">{item.payment_status ? formatStatus(item.payment_status) : '—'}</td><td data-label="Amount">{formatAmount(item.amount)}</td><td data-label="Details"><button className="seller-inventory-details-button" type="button" onClick={() => setSelectedReference(item.order_reference)}><InventoryIcon name="details" /><span>View full details</span></button></td>
+                                <td data-label="Listing / order"><strong>{item.listing_name}</strong><small>{item.order_reference}</small></td><td data-label="Date">{formatDate(item.date)}</td><td data-label="Quantity">{item.quantity}</td><td data-label="Buyer">{item.buyer_name}</td><td data-label="Order status"><span className="seller-inventory-status">{formatStatus(item.order_status)}</span></td><td data-label="Payment">{item.payment_status ? formatStatus(item.payment_status) : '—'}</td><td data-label="Amount">{formatAmount(item.amount)}</td><td data-label="Details"><ViewDetailsAction contextLabel={`order ${item.order_reference}`} onClick={() => setSelectedReference(item.order_reference)} /></td>
                             </tr>)}
                         </tbody></table></div>
                         <div className="seller-inventory-pagination"><span>{history.from ?? 0}–{history.to ?? 0} of {history.total} order items</span>{history.last_page > 1 && <Pagination page={history.current_page} lastPage={history.last_page} onChange={setHistoryPage} label="Sales history pages" />}</div>

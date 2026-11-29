@@ -32,6 +32,37 @@ class DeliveryDistanceServiceTest extends TestCase
         ));
     }
 
+    public function test_route_matrix_deduplicates_origins_and_caches_road_estimates(): void
+    {
+        Cache::flush();
+        Http::fake([
+            'https://router.project-osrm.org/table/v1/driving/*' => Http::response([
+                'code' => 'Ok',
+                'distances' => [[12000], [18000]],
+                'durations' => [[1800], [3600]],
+            ]),
+        ]);
+        $service = app(DeliveryDistanceService::class);
+        $origins = [
+            10 => ['latitude' => 12.7771, 'longitude' => 121.3654],
+            11 => ['latitude' => 12.7771, 'longitude' => 121.3654],
+            12 => ['latitude' => 12.7321, 'longitude' => 121.3821],
+        ];
+        $destination = ['latitude' => 12.7, 'longitude' => 121.4];
+
+        $first = $service->calculateMany($origins, $destination);
+        $second = $service->calculateMany($origins, $destination);
+
+        $this->assertSame(['distance_km' => 12.0, 'travel_minutes' => 30], $first[10]);
+        $this->assertSame($first[10], $first[11]);
+        $this->assertSame(['distance_km' => 18.0, 'travel_minutes' => 60], $first[12]);
+        $this->assertSame($first, $second);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/table/v1/driving/')
+            && str_contains($request->url(), 'sources=0%3B1')
+            && str_contains($request->url(), 'destinations=2'));
+    }
+
     public function test_identical_valid_coordinates_are_still_resolved_by_the_road_router(): void
     {
         Http::fake([

@@ -97,7 +97,9 @@ class SellerPromotionTest extends TestCase
 
         $this->getJson('/api/promotions')->assertOk()
             ->assertJsonPath('data.0.name', 'Market day offer')
-            ->assertJsonPath('data.0.listings.0.id', $listing->id);
+            ->assertJsonPath('data.0.listings.0.id', $listing->id)
+            ->assertJsonPath('data.0.listings.0.completed_orders_count', 0)
+            ->assertJsonPath('data.0.listings.0.review_count', 0);
         $this->getJson('/api/promotions?category=discounts')->assertOk()
             ->assertJsonPath('total', 1);
         $this->getJson('/api/promotions?category=special-deals')->assertOk()
@@ -106,6 +108,8 @@ class SellerPromotionTest extends TestCase
             ->assertJsonPath('promotion.id', $promotionId)
             ->assertJsonPath('promotion.seller.name', $seller->name)
             ->assertJsonPath('promotion.listings.0.id', $listing->id)
+            ->assertJsonPath('promotion.listings.0.completed_orders_count', 0)
+            ->assertJsonPath('promotion.listings.0.review_count', 0)
             ->assertJsonPath('promotion.listings.0.original_price', '100.00')
             ->assertJsonPath('promotion.listings.0.current_price', '84.75');
         $this->getJson('/api/listings')->assertOk()

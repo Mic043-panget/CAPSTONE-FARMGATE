@@ -150,6 +150,39 @@ class DeliveryProofTest extends TestCase
         $this->actingAs(User::factory()->create(['role' => Role::ADMIN]))->get('/api/deliveries/'.$delivery->id.'/proof')->assertOk();
     }
 
+    public function test_original_delivery_proof_bypasses_preview_without_changing_access_checks(): void
+    {
+        Storage::fake('delivery_proofs');
+        $actors = $this->dropoff();
+        $delivery = $actors['delivery'];
+        $this->actingAs($actors['rider'])->post('/api/deliveries/'.$delivery->id.'/proof', [
+            'photo' => UploadedFile::fake()->image('proof.jpg'),
+            'recipient_confirmed' => '1',
+            'recipient_name' => 'Buyer',
+            'captured_at' => now()->toISOString(),
+        ])->assertOk();
+
+        $saved = $delivery->fresh();
+        $disk = Storage::disk('delivery_proofs');
+        $previewPath = app(ImageUploadService::class)->previewPath($saved->delivery_proof_path);
+        $disk->put($previewPath, 'preview-image');
+        $original = $disk->get($saved->delivery_proof_path);
+
+        $previewResponse = $this->actingAs($actors['buyer'])
+            ->get('/api/deliveries/'.$delivery->id.'/proof')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/webp');
+        $this->assertSame('preview-image', $previewResponse->streamedContent());
+        $downloadResponse = $this->actingAs($actors['buyer'])
+            ->get('/api/deliveries/'.$delivery->id.'/proof?original=1')
+            ->assertOk()
+            ->assertHeader('Content-Type', $saved->delivery_proof_mime_type);
+        $this->assertSame($original, $downloadResponse->streamedContent());
+        $this->actingAs(User::factory()->create(['role' => Role::BUYER]))
+            ->get('/api/deliveries/'.$delivery->id.'/proof?original=1')
+            ->assertForbidden();
+    }
+
     public function test_only_admin_can_correct_completed_proof_and_correction_is_audited(): void
     {
         Storage::fake('delivery_proofs');

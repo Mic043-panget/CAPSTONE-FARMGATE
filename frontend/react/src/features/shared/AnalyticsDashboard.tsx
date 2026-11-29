@@ -3,6 +3,7 @@ import api from '../../lib/api';
 import type { UserRole } from '../../shared/types';
 import { AIChatPage, type ChatReportContext } from './AIChatPage';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 
 type Analytics = {
     range: { from: string; to: string };
@@ -447,6 +448,15 @@ export function AnalyticsDashboard({ role, preparedBy = '', onOpenOrder }: Analy
         setRange(dateRange(Number(value)));
     }
 
+    function clearAnalyticsFilters() {
+        setRange(dateRange(30));
+        setPreset('30');
+        setCategoryId('');
+        setListingId('');
+        setSellerId('');
+        setStatus('');
+    }
+
     const printMetricRows = summary ? [
         { id: 'metric-gross-sales', label: 'Gross sales', value: currency.format(summary.gross_sales ?? 0), note: 'Completed order subtotal', visible: (summary.gross_sales ?? 0) > 0 },
         { id: 'metric-orders', label: 'Orders', value: integer.format(summary.orders ?? 0), note: (summary.completed_orders ?? 0) > 0 ? `${integer.format(summary.completed_orders ?? 0)} completed` : '', visible: (summary.orders ?? 0) > 0 },
@@ -708,7 +718,11 @@ export function AnalyticsDashboard({ role, preparedBy = '', onOpenOrder }: Analy
                 <div><p className="eyebrow">{role === 'ADMIN' ? 'Marketplace analytics' : 'Business analytics'}</p><h2 id="analytics-title">{role === 'ADMIN' ? 'Marketplace performance' : 'Sales and inventory'}</h2><p className="analytics-description">{role === 'ADMIN' ? 'Track marketplace activity, sales, and fulfillment.' : 'Track sales, orders, and inventory for your business.'}</p></div>
                 <div className="analytics-actions"><button type="button" onClick={() => setAnalysisOpen(true)} disabled={!analytics || loading}>Analyze with AI</button><button type="button" onClick={openPrintPreview} disabled={!analytics || loading}>Print report</button></div>
             </header>
-            <div className="analytics-controls" aria-label="Analytics filters">
+            <ExpandableFilters
+                className="analytics-controls"
+                activeFilterCount={Number(preset !== '30') + Number(Boolean(categoryId)) + Number(Boolean(listingId)) + Number(Boolean(sellerId)) + Number(Boolean(status))}
+                onReset={clearAnalyticsFilters}
+            >
                 <label>Date range<select aria-label="Date range preset" value={preset} onChange={(event) => setPresetRange(event.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option><option value="custom">Custom</option></select></label>
                 {preset === 'custom' && <>
                     <label>Start date<input type="date" value={range.from} onChange={(event) => setRange((current) => ({ ...current, from: event.target.value }))} /></label>
@@ -718,7 +732,7 @@ export function AnalyticsDashboard({ role, preparedBy = '', onOpenOrder }: Analy
                 <label>Livestock listing<select value={listingId} onChange={(event) => setListingId(event.target.value)}><option value="">All livestock listings</option>{analytics?.filters.products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
                 {role === 'ADMIN' && <label>Seller<select value={sellerId} onChange={(event) => setSellerId(event.target.value)}><option value="">All sellers</option>{analytics?.filters.sellers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
                 <label>Order status<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="">All statuses</option>{['PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'FULFILLING', 'COMPLETED', 'CANCELLED', 'REJECTED'].map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label>
-            </div>
+            </ExpandableFilters>
             {loading && <p className="analytics-state" aria-live="polite">Loading analytics...</p>}
             {error && <p className="analytics-state error" role="alert">{error}</p>}
             {!error && analytics && <div className="analytics-dashboard-overview-results">

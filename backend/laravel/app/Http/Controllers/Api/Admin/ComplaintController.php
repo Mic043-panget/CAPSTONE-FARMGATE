@@ -245,6 +245,6 @@ class ComplaintController extends Controller
             fclose($stream);
         }
 
-        return $workflow->streamPath($complaint->payout_evidence_path, $mime);
+        return $workflow->streamPath($complaint->payout_evidence_path, $mime, $request->boolean('original'));
     }
 }

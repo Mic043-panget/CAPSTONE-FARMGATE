@@ -6,6 +6,13 @@ import { Pagination } from '../../shared/components/Pagination';
 import { SystemCalendar } from '../shared/SystemCalendar';
 import { IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { useFormValidation } from '../../shared/hooks/useFormValidation';
+import {
+    dateTimeRange,
+    positiveNumber,
+    required,
+    validDateTime,
+} from '../../shared/validation';
 
 type EligibleListing = {
     id: number;
@@ -121,6 +128,42 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
     const [removeExistingImage, setRemoveExistingImage] = React.useState(false);
     const [imageError, setImageError] = React.useState('');
     const [localImagePreview, setLocalImagePreview] = React.useState<string | null>(null);
+    const formRef = React.useRef<HTMLFormElement>(null);
+    const promotionValues = form ?? emptyForm();
+    const validation = useFormValidation(promotionValues, {
+        rules: {
+            name: (value) => required(value, 'Promotion name'),
+            discount_type: (value) => required(value, 'Discount type'),
+            discount_value: (value, values) => {
+                const error = positiveNumber(value, 'Discount');
+                if (error) return error;
+                return values.discount_type === 'PERCENTAGE' && Number(value) > 100
+                    ? 'Percentage discount cannot exceed 100%.'
+                    : null;
+            },
+            listing_ids: (value, values) => !values.applies_to_all && value.length === 0
+                ? 'Select at least one active listing.'
+                : null,
+            starts_at: (value) => validDateTime(value, 'Start date and time'),
+            ends_at: (value, values) => {
+                const endError = validDateTime(value, 'End date and time');
+                if (endError) return endError;
+                if (validDateTime(values.starts_at, 'Start date and time')) return null;
+                return dateTimeRange(values.starts_at, value) ?? null;
+            },
+            image: (value) => value ? imageUploadError(value) : null,
+        },
+        fieldNameMap: {
+            'listing_ids.0': 'listing_ids',
+        },
+        dependencies: {
+            discount_type: ['discount_value'],
+            applies_to_all: ['listing_ids'],
+            starts_at: ['ends_at'],
+            ends_at: ['starts_at'],
+        },
+        formRef,
+    });
 
     React.useEffect(() => {
         const syncTabWithHash = () => {
@@ -171,6 +214,7 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
     }, [localImagePreview]);
 
     function beginEdit(promotion: Promotion) {
+        validation.resetValidation();
         setEditing(promotion.id);
         setInactiveSelectedListings(promotion.listings.filter((listing) => listing.status !== 'ACTIVE'));
         setForm({
@@ -191,6 +235,7 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
     }
 
     function clearPromotionForm() {
+        validation.resetValidation();
         setForm(null);
         setEditing(null);
         setExistingImageUrl(null);
@@ -210,8 +255,10 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
         const validationError = imageUploadError(file);
         if (validationError) {
             setImageError(validationError);
+            validation.setFieldError('image', validationError);
             return;
         }
+        validation.markFieldChanged('image');
         setImageError('');
         setLocalImagePreview(URL.createObjectURL(file));
         setRemoveExistingImage(false);
@@ -232,6 +279,8 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
     async function save(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!form) return;
+        if (!validation.validateForm().isValid) return;
+        const submittedValues = { ...form };
         setSaving(true);
         try {
             await initializeCsrf();
@@ -253,11 +302,19 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
                 await api.post('/api/seller/promotions', payload);
             }
             setPage(1);
+            validation.resetValidation();
             clearPromotionForm();
             showSuccess(editing ? 'Promotion updated.' : 'Draft promotion saved.');
             if (page === 1) await reload();
-        } catch (error) {
-            onError(errorMessage(error));
+        } catch (requestError: any) {
+            const fallbackMessage = errorMessage(requestError);
+            const appliedErrors = validation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                submittedValues,
+                fallbackMessage,
+            );
+            if (appliedErrors.formMessage) onError(appliedErrors.formMessage);
+            else if (appliedErrors.mappedFields.length === 0) onError(fallbackMessage);
         } finally {
             setSaving(false);
         }
@@ -282,6 +339,7 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
     }
 
     function updateForm<K extends keyof PromotionForm>(key: K, value: PromotionForm[K]) {
+        validation.markFieldChanged(key);
         setForm((current) => current ? { ...current, [key]: value } : current);
     }
 
@@ -327,27 +385,28 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
                 <button className="seller-inline-action" type="button" onClick={() => form ? clearPromotionForm() : beginCreate()}>{form ? 'Close form' : <><PromotionIcon name="tag" />Create promotion</>}</button>
             </div>
         </div>
-        {form && <form className="seller-promotion-form" onSubmit={save}>
-            <label>Promotion name<input required maxLength={120} value={form.name} onChange={(event) => updateForm('name', event.target.value)} /></label>
-            <label>Description <span>(optional)</span><textarea maxLength={2000} value={form.description} onChange={(event) => updateForm('description', event.target.value)} /></label>
-            <section className="seller-promotion-image-field" aria-labelledby="seller-promotion-image-heading">
+        {form && <form ref={formRef} className="seller-promotion-form" noValidate onSubmit={save}>
+            <label>Promotion name<input name="name" required maxLength={120} value={form.name} onChange={(event) => updateForm('name', event.target.value)} aria-invalid={Boolean(validation.errors.name)} aria-describedby={validation.errors.name ? 'seller-promotion-name-error' : undefined} />{validation.errors.name && <span id="seller-promotion-name-error" className="field-error" role="status">{validation.errors.name}</span>}</label>
+            <label>Description <span>(optional)</span><textarea name="description" maxLength={2000} value={form.description} onChange={(event) => updateForm('description', event.target.value)} aria-invalid={Boolean(validation.errors.description)} aria-describedby={validation.errors.description ? 'seller-promotion-description-error' : undefined} />{validation.errors.description && <span id="seller-promotion-description-error" className="field-error" role="status">{validation.errors.description}</span>}</label>
+            <section className="seller-promotion-image-field" aria-labelledby="seller-promotion-image-heading" data-validation-name="image" tabIndex={-1} aria-invalid={Boolean(validation.errors.image)}>
                 <h3 id="seller-promotion-image-heading">Promotion image <span>(optional, {IMAGE_UPLOAD_HINT})</span></h3>
                 <FileDropzone label="Promotion image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" onFiles={(files) => selectPromotionImage(files[0] ?? null)} helperText="Choose an image to upload. Selecting another image replaces the current selection." />
-                {imageError && <p id="seller-promotion-image-error" className="seller-promotion-image-error" role="alert">{imageError}</p>}
+                {(imageError || validation.errors.image) && <p id="seller-promotion-image-error" className="seller-promotion-image-error" role="alert">{imageError || validation.errors.image}</p>}
                 {(localImagePreview || (existingImageUrl && !removeExistingImage)) && <div className="seller-promotion-image-preview">
                     <img src={localImagePreview ?? existingImageUrl ?? undefined} alt="Promotion image preview" />
-                    <button className="seller-table-action seller-promotion-remove-image" type="button" onClick={removePromotionImage}>Remove image</button>
+                    <button className="seller-table-action seller-promotion-remove-image" type="button" onClick={() => { validation.markFieldChanged('image'); removePromotionImage(); }}>Remove image</button>
                 </div>}
                 {removeExistingImage && <p role="status">The saved image will be removed when you save.</p>}
             </section>
             <div className="seller-promotion-fields">
-                <label>Discount type<select value={form.discount_type} onChange={(event) => updateForm('discount_type', event.target.value as PromotionForm['discount_type'])}><option value="PERCENTAGE">Percentage</option><option value="FIXED">Fixed amount (PHP)</option></select></label>
-                <label>{form.discount_type === 'PERCENTAGE' ? 'Discount (%)' : 'Discount (PHP)'}<input type="number" min="0.01" max={form.discount_type === 'PERCENTAGE' ? 100 : undefined} step="0.01" required value={form.discount_value} onChange={(event) => updateForm('discount_value', event.target.value)} /></label>
+                <label>Discount type<select name="discount_type" value={form.discount_type} onChange={(event) => updateForm('discount_type', event.target.value as PromotionForm['discount_type'])} aria-invalid={Boolean(validation.errors.discount_type)} aria-describedby={validation.errors.discount_type ? 'seller-promotion-discount-type-error' : undefined}><option value="PERCENTAGE">Percentage</option><option value="FIXED">Fixed amount (PHP)</option></select>{validation.errors.discount_type && <span id="seller-promotion-discount-type-error" className="field-error" role="status">{validation.errors.discount_type}</span>}</label>
+                <label>{form.discount_type === 'PERCENTAGE' ? 'Discount (%)' : 'Discount (PHP)'}<input name="discount_value" type="number" min="0.01" max={form.discount_type === 'PERCENTAGE' ? 100 : undefined} step="0.01" required value={form.discount_value} onChange={(event) => updateForm('discount_value', event.target.value)} aria-invalid={Boolean(validation.errors.discount_value)} aria-describedby={validation.errors.discount_value ? 'seller-promotion-discount-error' : undefined} />{validation.errors.discount_value && <span id="seller-promotion-discount-error" className="field-error" role="status">{validation.errors.discount_value}</span>}</label>
             </div>
-            <fieldset><legend>Livestock listing scope</legend>
-                <label className="seller-promotion-radio"><input type="radio" checked={form.applies_to_all} onChange={() => updateForm('applies_to_all', true)} /> All eligible active listings</label>
-                <label className="seller-promotion-radio"><input type="radio" checked={!form.applies_to_all} onChange={() => updateForm('applies_to_all', false)} /> Selected active listings</label>
-                {!form.applies_to_all && <><div className="seller-promotion-listings">{inactiveSelectedListings.filter((listing) => form.listing_ids.includes(listing.id)).map((listing) => <label key={listing.id}><input type="checkbox" checked onChange={() => updateForm('listing_ids', form.listing_ids.filter((id) => id !== listing.id))} />{listing.name} <small>Unavailable — deselect to continue</small></label>)}{listings.length ? listings.map((listing) => <label key={listing.id}><input type="checkbox" checked={form.listing_ids.includes(listing.id)} onChange={(event) => updateForm('listing_ids', event.target.checked ? [...form.listing_ids, listing.id] : form.listing_ids.filter((id) => id !== listing.id))} />{listing.name} <small>PHP {Number(listing.pricing_type === 'PER_KILO' ? listing.price_per_kilo : listing.price_per_head).toLocaleString()} / {listing.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</small></label>) : <p>No eligible active listings.</p>}</div><Pagination page={eligibleListingPage} lastPage={eligibleListingsLastPage} onChange={setEligibleListingPage} /></>}
+            <fieldset data-validation-name="listing_ids" tabIndex={-1} aria-invalid={Boolean(validation.errors.listing_ids ?? validation.errors.applies_to_all)}><legend>Livestock listing scope</legend>
+                <label className="seller-promotion-radio"><input name="applies_to_all" type="radio" checked={form.applies_to_all} onChange={() => updateForm('applies_to_all', true)} aria-invalid={Boolean(validation.errors.applies_to_all)} /> All eligible active listings</label>
+                <label className="seller-promotion-radio"><input name="applies_to_all" type="radio" checked={!form.applies_to_all} onChange={() => updateForm('applies_to_all', false)} aria-invalid={Boolean(validation.errors.applies_to_all)} /> Selected active listings</label>
+                {!form.applies_to_all && <><div className="seller-promotion-listings">{inactiveSelectedListings.filter((listing) => form.listing_ids.includes(listing.id)).map((listing) => <label key={listing.id}><input name="listing_ids" type="checkbox" checked onChange={() => updateForm('listing_ids', form.listing_ids.filter((id) => id !== listing.id))} />{listing.name} <small>Unavailable — deselect to continue</small></label>)}{listings.length ? listings.map((listing) => <label key={listing.id}><input name="listing_ids" type="checkbox" checked={form.listing_ids.includes(listing.id)} onChange={(event) => updateForm('listing_ids', event.target.checked ? [...form.listing_ids, listing.id] : form.listing_ids.filter((id) => id !== listing.id))} />{listing.name} <small>PHP {Number(listing.pricing_type === 'PER_KILO' ? listing.price_per_kilo : listing.price_per_head).toLocaleString()} / {listing.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</small></label>) : <p>No eligible active listings.</p>}</div><Pagination page={eligibleListingPage} lastPage={eligibleListingsLastPage} onChange={setEligibleListingPage} /></>}
+                {(validation.errors.listing_ids || validation.errors.applies_to_all) && <p className="field-error" role="status">{validation.errors.listing_ids ?? validation.errors.applies_to_all}</p>}
             </fieldset>
             <section className="seller-promotion-preview" aria-labelledby="seller-promotion-preview-title">
                 <h3 id="seller-promotion-preview-title">Included livestock listings and price preview</h3>
@@ -361,10 +420,10 @@ export function SellerPromotions({ onError }: { onError: (message: string) => vo
                 </div>}
             </section>
             <div className="seller-promotion-fields">
-                <label>Starts at<input type="datetime-local" required value={form.starts_at} onChange={(event) => updateForm('starts_at', event.target.value)} /></label>
-                <label>Ends at<input type="datetime-local" required value={form.ends_at} onChange={(event) => updateForm('ends_at', event.target.value)} /></label>
+                <label>Starts at<input name="starts_at" type="datetime-local" required value={form.starts_at} onChange={(event) => updateForm('starts_at', event.target.value)} aria-invalid={Boolean(validation.errors.starts_at)} aria-describedby={validation.errors.starts_at ? 'seller-promotion-start-error' : undefined} />{validation.errors.starts_at && <span id="seller-promotion-start-error" className="field-error" role="status">{validation.errors.starts_at}</span>}</label>
+                <label>Ends at<input name="ends_at" type="datetime-local" required value={form.ends_at} onChange={(event) => updateForm('ends_at', event.target.value)} aria-invalid={Boolean(validation.errors.ends_at)} aria-describedby={validation.errors.ends_at ? 'seller-promotion-end-error' : undefined} />{validation.errors.ends_at && <span id="seller-promotion-end-error" className="field-error" role="status">{validation.errors.ends_at}</span>}</label>
             </div>
-            <div className="seller-promotion-form-actions"><button className="seller-inline-action" type="submit" disabled={saving || Boolean(imageError)}>{saving ? 'Saving...' : editing ? 'Save changes' : 'Save as draft'}</button><button className="seller-table-action" type="button" onClick={clearPromotionForm}>Cancel</button></div>
+            <div className="seller-promotion-form-actions"><button className="seller-inline-action" type="submit" disabled={saving || Boolean(imageError || validation.errors.image)}>{saving ? 'Saving...' : editing ? 'Save changes' : 'Save as draft'}</button><button className="seller-table-action" type="button" onClick={() => { validation.resetValidation(); clearPromotionForm(); }}>Cancel</button></div>
         </form>}
         {loading ? <LoadingSkeleton variant="cards" count={3} label="Loading seller promotions" /> : loadError ? <div className="seller-promotion-load-error">
             <p role="alert">{loadError}</p>

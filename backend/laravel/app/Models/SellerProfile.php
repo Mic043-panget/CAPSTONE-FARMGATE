@@ -52,4 +52,23 @@ class SellerProfile extends Model
     {
         return $this->hasOne(SellerIdentityDocument::class);
     }
+
+    public function publicPickupLocation(): ?array
+    {
+        if (! $this->pickup_location_confirmed) {
+            return null;
+        }
+
+        $municipality = trim((string) $this->pickup_city_municipality);
+        $province = trim((string) $this->pickup_province);
+        if ($municipality === '' || $province === '') {
+            return null;
+        }
+
+        return [
+            'barangay' => filled($this->pickup_barangay) ? trim((string) $this->pickup_barangay) : null,
+            'city_municipality' => $municipality,
+            'province' => $province,
+        ];
+    }
 }

@@ -1,7 +1,10 @@
 import React from 'react';
 import api from '../../lib/api';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { ViewDetailsAction } from '../../shared/components/Button';
 
 type VerificationStatus = 'NOT_SUBMITTED' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'ALL';
 type VerificationRow = {
@@ -20,6 +23,7 @@ type VerificationDetail = VerificationRow & {
         size: number;
         uploaded_at: string;
         view_url: string;
+        download_url: string;
         viewed_by_current_admin: boolean;
         reviewed_by_current_admin: boolean;
     } | null;
@@ -139,11 +143,12 @@ export function AdminSellerVerificationPage() {
         <header className="seller-work-heading">
             <div><p className="eyebrow">Seller governance</p><h2 id="admin-seller-verification-title">Seller identity verification</h2><p>Review submitted identity documents privately. A public Verified badge appears only after approval.</p></div>
         </header>
-        <div className="seller-verification-controls">
+        <ExpandableFilters className="seller-verification-controls" toolbarContent={<div className="seller-verification-toolbar-search">
             <label className="search-field"><span className="sr-only">Search seller verifications</span><input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search farm or seller name" /></label>
-            <label>Status<select value={status} onChange={(event) => { setStatus(event.target.value as VerificationStatus); setPage(1); }} aria-label="Filter by verification status">{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             <button type="button" className="seller-inline-action" disabled={loading} onClick={() => setRevision((value) => value + 1)}>{loading ? 'Refreshing...' : 'Refresh'}</button>
-        </div>
+        </div>} activeFilterCount={Number(Boolean(search.trim())) + Number(status !== 'PENDING')} onReset={() => { setSearch(''); setStatus('PENDING'); setPage(1); }}>
+            <label>Status<select value={status} onChange={(event) => { setStatus(event.target.value as VerificationStatus); setPage(1); }} aria-label="Filter by verification status">{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        </ExpandableFilters>
         {error && <p className="seller-shop-settings-error" role="alert">{error}<button type="button" onClick={() => setRevision((value) => value + 1)}>Retry</button></p>}
         {notice && <p className="seller-notice" role="status">{notice}</p>}
         {decisionError && <p className="seller-shop-settings-error" role="alert">{decisionError}</p>}
@@ -154,7 +159,7 @@ export function AdminSellerVerificationPage() {
                     {sellers.data.map((seller) => <article className="seller-verification-row" key={seller.id}>
                         <div className="seller-verification-row-copy"><strong>{seller.shop_name || seller.name}</strong><span>Seller: {seller.name}</span><small>{seller.submitted_at ? `Submitted ${new Date(seller.submitted_at).toLocaleString()}` : 'No identity document submitted'}</small></div>
                         <span className={`status-pill status-${seller.verification_status.toLowerCase()}`}>{statusLabels[seller.verification_status]}</span>
-                        <button className="seller-inline-action" type="button" onClick={() => void openDetails(seller.id)}>View details</button>
+                        <ViewDetailsAction contextLabel={`seller ${seller.name}`} onClick={() => void openDetails(seller.id)} loading={detailLoading} />
                     </article>)}
                 </div>
                 <Pagination page={sellers.current_page} lastPage={sellers.last_page} onChange={setPage} />
@@ -170,7 +175,7 @@ export function AdminSellerVerificationPage() {
             </dl>
             <div className="seller-verification-document">
                 <h4>Identity document</h4>
-                {selected.document ? <><p>{selected.document.mime_type} · {(selected.document.size / 1024).toFixed(0)} KB · uploaded {new Date(selected.document.uploaded_at).toLocaleString()}</p><a className="seller-inline-action" href={selected.document.view_url} target="_blank" rel="noopener noreferrer">View private document</a>{selected.document.reviewed_by_current_admin ? <p className="seller-verification-help">You confirmed that you reviewed this document.</p> : <><p>After opening the document, return here and refresh its review status before confirming your review.</p><button className="seller-quiet-action" type="button" disabled={detailLoading} onClick={() => void openDetails(selected.id)}>Refresh review status</button>{selected.document.viewed_by_current_admin && <button className="seller-inline-action" type="button" disabled={saving} onClick={() => void confirmDocumentReviewed()}>{saving ? 'Recording review...' : 'Confirm document reviewed'}</button>}</>}</>
+                {selected.document ? <><p>{selected.document.mime_type} · {(selected.document.size / 1024).toFixed(0)} KB · uploaded {new Date(selected.document.uploaded_at).toLocaleString()}</p><PrivateFileViewer url={selected.document.view_url} downloadUrl={selected.document.download_url} fileName={`farmgate-seller-identity-${selected.id}`} mimeType={selected.document.mime_type} title="Seller identity document" />{selected.document.reviewed_by_current_admin ? <p className="seller-verification-help">You confirmed that you reviewed this document.</p> : <><p>After closing the document, refresh its review status before confirming your review.</p><button className="seller-quiet-action" type="button" disabled={detailLoading} onClick={() => void openDetails(selected.id)}>Refresh review status</button>{selected.document.viewed_by_current_admin && <button className="seller-inline-action" type="button" disabled={saving} onClick={() => void confirmDocumentReviewed()}>{saving ? 'Recording review...' : 'Confirm document reviewed'}</button>}</>}</>
                     : <p>No identity document is available for this seller.</p>}
             </div>
             {!!selected.audit_history.length && <section className="seller-verification-audit" aria-labelledby="seller-verification-audit-title">

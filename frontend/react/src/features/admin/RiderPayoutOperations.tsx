@@ -2,8 +2,11 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import api, { initializeCsrf } from '../../lib/api';
 import { confirmAction } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { ViewDetailsAction } from '../../shared/components/Button';
 
 type Props = { onError: (message: string) => void };
 type TabId = 'settings' | 'destinations' | 'pending' | 'recorded';
@@ -432,10 +435,9 @@ function DestinationsTab({ onPayoutsChanged }: { onPayoutsChanged: () => void })
 
     return <div className="rider-payout-tab-content">
         <div className="rider-payout-subsection-heading"><div><h4>Rider payout destinations</h4><p>Only current, admin-verified destinations can be used when recording a transfer. Account identifiers remain masked.</p></div></div>
-        <div className="rider-payout-filter-bar">
-            <label className="seller-listing-search">Search rider or destination
+        <ExpandableFilters className="rider-payout-filter-bar" toolbarContent={<label className="seller-listing-search">Search rider or destination
                 <input type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Rider name, ID, bank, or status" />
-            </label>
+            </label>} activeFilterCount={Number(Boolean(searchText.trim())) + Number(status !== 'ALL')} onReset={() => { setSearchText(''); setStatus('ALL'); setPage(1); }}>
             <label className="rider-payout-filter">Destination status
                 <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
                     <option value="ALL">All statuses</option>
@@ -445,7 +447,7 @@ function DestinationsTab({ onPayoutsChanged }: { onPayoutsChanged: () => void })
                     <option value="REPLACED">Replaced</option>
                 </select>
             </label>
-        </div>
+        </ExpandableFilters>
         <LoadState loading={loading} error={error} onRetry={() => setReload((version) => version + 1)} />
         {!loading && !error && <div className="rider-payout-history-table-wrap">
             <table className="data-table rider-payout-operations-table">
@@ -495,9 +497,9 @@ function FragmentDestinationRow({
             <td>{destinationIdentifier(destination)}</td>
             <td><StatusPill status={destination.status}>{destination.status.replaceAll('_', ' ')}</StatusPill></td>
             <td>{dateLabel(destination.updated_at)}</td>
-            <td><button type="button" className="seller-inline-action" aria-expanded={selected} onClick={onOpen}>{selected ? 'Hide details' : 'View details'}</button></td>
+            <td><ViewDetailsAction contextLabel={`payout destination for rider ${destination.rider?.name ?? destination.rider?.id ?? ''}`} expanded={selected} controls={`rider-destination-details-${destination.id}`} onClick={onOpen} /></td>
         </tr>
-        {selected && <tr className="rider-payout-expanded-row"><td colSpan={6}>
+        {selected && <tr className="rider-payout-expanded-row" id={`rider-destination-details-${destination.id}`}><td colSpan={6}>
             {detailsLoading && <p className="seller-loading" role="status">Loading masked destination details…</p>}
             {detailsError && <p className="seller-error" role="alert">{detailsError}</p>}
             {details && <div className="rider-payout-expanded">
@@ -649,10 +651,9 @@ function PendingPayoutsTab({ refreshVersion, onPayoutChanged, onError }: { refre
             <div><h4>Eligible unpaid delivery earnings</h4><p>Each row represents one verified delivery and its saved fee and rate snapshot. Confirm the external transfer before recording it.</p></div>
             <span className="rider-payout-count">{payouts?.total ?? 0} pending</span>
         </div>
-        <div className="rider-payout-filter-bar">
-            <label className="seller-listing-search">Search rider, delivery, or order
+        <ExpandableFilters className="rider-payout-filter-bar" toolbarContent={<label className="seller-listing-search">Search rider, delivery, or order
                 <input type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Name, delivery reference, or order reference" />
-            </label>
+            </label>} activeFilterCount={Number(Boolean(searchText.trim())) + Number(destinationStatus !== 'ALL')} onReset={() => { setSearchText(''); setDestinationStatus('ALL'); setPage(1); }}>
             <label className="rider-payout-filter">Destination
                 <select value={destinationStatus} onChange={(event) => { setDestinationStatus(event.target.value); setPage(1); }}>
                     <option value="ALL">All destinations</option>
@@ -668,7 +669,7 @@ function PendingPayoutsTab({ refreshVersion, onPayoutChanged, onError }: { refre
                     <option value="amount_asc">Amount: low to high</option>
                 </select>
             </label>
-        </div>
+        </ExpandableFilters>
         <LoadState loading={loading} error={error} onRetry={() => setReload((version) => version + 1)} />
         {!loading && !error && <div className="rider-payout-history-table-wrap">
             <table className="data-table rider-payout-operations-table">
@@ -712,9 +713,9 @@ function PendingPayoutRow({ payout, expanded, form, saving, actionError, onToggl
             <td>{payout.earning?.delivery?.delivery_reference ?? '—'}<small className="rider-payout-secondary">{payout.earning?.order?.order_reference ?? 'Order unavailable'}</small></td>
             <td><strong>{money(payout.amount_cents)}</strong></td>
             <td>{destination ? <>{destination.institution}<small className="rider-payout-secondary">{destination.identifier ?? 'Identifier unavailable'}</small><StatusPill status={destination.status}>{destination.status.replaceAll('_', ' ')}</StatusPill></> : <StatusPill status="needs-review">No destination</StatusPill>}</td>
-            <td><button type="button" className="seller-inline-action" aria-expanded={expanded} onClick={onToggle}>{expanded ? 'Hide details' : 'Review payout'}</button></td>
+            <td><ViewDetailsAction contextLabel={`payout ${payout.payout_reference}`} expanded={expanded} controls={`pending-rider-payout-details-${payout.id}`} onClick={onToggle} /></td>
         </tr>
-        {expanded && <tr className="rider-payout-expanded-row"><td colSpan={6}>
+        {expanded && <tr className="rider-payout-expanded-row" id={`pending-rider-payout-details-${payout.id}`}><td colSpan={6}>
             <div className="rider-payout-expanded">
                 <div className="rider-payout-record-heading">
                     <div><p className="eyebrow">Delivery earnings</p><h5>{payout.earning?.delivery?.delivery_reference ?? 'Delivery reference unavailable'}</h5><p>Order {payout.earning?.order?.order_reference ?? '—'} · verified {dateLabel(payout.earning?.delivery?.delivery_verified_at)}</p></div>
@@ -802,10 +803,9 @@ function RecordedPayoutsTab({ refreshVersion }: { refreshVersion: number }) {
 
     return <div className="rider-payout-tab-content">
         <div className="rider-payout-subsection-heading"><div><h4>Recorded external payouts</h4><p>Only payouts confirmed after an external transfer are shown here. Receipt access is authenticated and private.</p></div><span className="rider-payout-count">{payouts?.total ?? 0} recorded</span></div>
-        <div className="rider-payout-filter-bar rider-payout-filter-bar--recorded">
-            <label className="seller-listing-search">Search payout, rider, delivery, or order
+        <ExpandableFilters className="rider-payout-filter-bar rider-payout-filter-bar--recorded" toolbarContent={<label className="seller-listing-search">Search payout, rider, delivery, or order
                 <input type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Payout reference, rider, or delivery reference" />
-            </label>
+            </label>} activeFilterCount={Number(Boolean(searchText.trim())) + Number(method !== 'ALL') + Number(Boolean(fromDate)) + Number(Boolean(toDate))} onReset={() => { setSearchText(''); setMethod('ALL'); setFromDate(''); setToDate(''); setPage(1); }}>
             <label className="rider-payout-filter">Transfer method
                 <select value={method} onChange={(event) => { setMethod(event.target.value); setPage(1); }}>
                     <option value="ALL">All methods</option>
@@ -823,7 +823,7 @@ function RecordedPayoutsTab({ refreshVersion }: { refreshVersion: number }) {
                     <option value="amount_asc">Amount: low to high</option>
                 </select>
             </label>
-        </div>
+        </ExpandableFilters>
         <LoadState loading={loading} error={error} onRetry={() => setReload((version) => version + 1)} />
         {!loading && !error && <div className="rider-payout-history-table-wrap">
             <table className="data-table rider-payout-operations-table">
@@ -836,7 +836,7 @@ function RecordedPayoutsTab({ refreshVersion }: { refreshVersion: number }) {
                         <td><strong>{money(payout.amount_cents)}</strong></td>
                         <td>{dateLabel(payout.paid_at)}</td>
                         <td>{payout.destination_masked ? <>{payout.destination_masked.institution}<small className="rider-payout-secondary">{payout.destination_masked.identifier ?? '—'}</small></> : 'Destination unavailable'}</td>
-                        <td>{payout.receipt_url ? <a className="seller-inline-action rider-payout-receipt-link" href={payout.receipt_url} target="_blank" rel="noreferrer">View receipt</a> : <span className="rider-payout-secondary">Not recorded</span>}</td>
+                        <td>{payout.receipt_url ? <PrivateFileViewer url={payout.receipt_url} fileName={`farmgate-rider-payout-receipt-${payout.payout_reference}`} title="Rider payout receipt" /> : <span className="rider-payout-secondary">Not recorded</span>}</td>
                     </tr>)}
                     {payouts?.data.length === 0 && <tr><td colSpan={7}><p className="rider-payout-empty-state">No recorded external payouts match these filters.</p></td></tr>}
                 </tbody>

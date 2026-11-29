@@ -112,11 +112,11 @@ class OrderCaseWorkflowService
         }
     }
 
-    public function streamPath(string $path, string $mimeType): StreamedResponse|Response
+    public function streamPath(string $path, string $mimeType, bool $original = false): StreamedResponse|Response
     {
         $disk = Storage::disk('case_media');
         $previewPath = app(ImageUploadService::class)->previewPath($path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $original && $disk->exists($previewPath);
         $streamPath = $usePreview ? $previewPath : $path;
         abort_unless($disk->exists($streamPath), 404, 'The saved case evidence could not be found.');
 

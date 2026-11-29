@@ -132,12 +132,12 @@ class ReviewController extends Controller
         return response()->json(['message' => 'The review was reported for admin moderation.'], 201);
     }
 
-    public function publicMedia(ReviewMedia $media): StreamedResponse|Response
+    public function publicMedia(Request $request, ReviewMedia $media): StreamedResponse|Response
     {
         $media->loadMissing('review');
         abort_unless($media->review?->status === ReviewStatus::PUBLISHED, 404);
 
-        return $this->streamMedia($media->path, $media->mime_type);
+        return $this->streamMedia($media->path, $media->mime_type, $request->boolean('original'));
     }
 
     public function privateMedia(Request $request, Review $review, ReviewMedia $media): StreamedResponse|Response
@@ -150,7 +150,7 @@ class ReviewController extends Controller
             || $review->buyer_id === $user->id
         ), 403);
 
-        return $this->streamMedia($media->path, $media->mime_type);
+        return $this->streamMedia($media->path, $media->mime_type, $request->boolean('original'));
     }
 
     private function reviewPayload(Review $review, bool $ownerView = false): array
@@ -168,11 +168,11 @@ class ReviewController extends Controller
         return $payload;
     }
 
-    private function streamMedia(string $path, string $mimeType): StreamedResponse|Response
+    private function streamMedia(string $path, string $mimeType, bool $original = false): StreamedResponse|Response
     {
         $disk = Storage::disk('case_media');
         $previewPath = app(ImageUploadService::class)->previewPath($path);
-        $usePreview = $disk->exists($previewPath);
+        $usePreview = ! $original && $disk->exists($previewPath);
         $streamPath = $usePreview ? $previewPath : $path;
         abort_unless($disk->exists($streamPath), 404, 'The saved review media could not be found.');
 

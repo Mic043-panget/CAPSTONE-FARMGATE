@@ -1,6 +1,7 @@
 import React from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { addRoadTrail, createTruckMapIcon, fetchRoadRoute } from '../../shared/maps';
 
 type OrderRouteMapProps = {
     sellerName: string;
@@ -15,14 +16,6 @@ type OrderRouteMapProps = {
 };
 
 type Coordinate = [number, number];
-
-type RouteResponse = {
-    routes?: {
-        geometry?: {
-            coordinates?: [number, number][];
-        };
-    }[];
-};
 
 function coordinate(latitude: number | string | null, longitude: number | string | null): Coordinate | null {
     if (latitude === null || longitude === null) return null;
@@ -46,7 +39,7 @@ export function OrderRouteMap({
     const containerRef = React.useRef<HTMLDivElement>(null);
     const mapRef = React.useRef<L.Map | null>(null);
     const riderMarkerRef = React.useRef<L.Marker | null>(null);
-    const riderRouteRef = React.useRef<L.Polyline | null>(null);
+    const riderRouteRef = React.useRef<L.LayerGroup | null>(null);
     const sellerPoint = coordinate(sellerLatitude, sellerLongitude);
     const buyerPoint = coordinate(buyerLatitude, buyerLongitude);
     const riderPoint = coordinate(riderLatitude ?? null, riderLongitude ?? null);
@@ -94,18 +87,11 @@ export function OrderRouteMap({
         const timeout = window.setTimeout(() => controller.abort(), 12000);
         let active = true;
 
-        fetch(`https://router.project-osrm.org/route/v1/driving/${sellerPoint[1]},${sellerPoint[0]};${buyerPoint[1]},${buyerPoint[0]}?overview=full&geometries=geojson`, {
-            signal: controller.signal,
-        }).then(async (response) => {
-            if (!response.ok) throw new Error('Road routing service returned an error.');
-            const result = await response.json() as RouteResponse;
-            const routeCoordinates = result.routes?.[0]?.geometry?.coordinates;
-            if (!routeCoordinates || routeCoordinates.length < 2) throw new Error('No drivable road route was found.');
+        fetchRoadRoute([sellerPoint, buyerPoint], controller.signal).then((roadRoute) => {
             if (!active) return;
 
-            const roadRoute = routeCoordinates.map(([longitude, latitude]) => L.latLng(latitude, longitude));
-            straightLine.setLatLngs(roadRoute);
-            straightLine.setStyle({ color: '#285e48', dashArray: '', weight: 5 });
+            straightLine.remove();
+            addRoadTrail(roadRoute, '#285e48').addTo(map);
             map.fitBounds(L.latLngBounds(roadRoute), { padding: [36, 36], maxZoom: 15 });
         }).catch(() => {
             if (active) setRouteError('Road directions are temporarily unavailable; the dashed line shows the direct path between the pinned locations.');
@@ -140,12 +126,7 @@ export function OrderRouteMap({
             return;
         }
         riderMarkerRef.current = L.marker(riderPoint, {
-            icon: L.divIcon({
-                className: 'buyer-order-map-marker rider-live-marker',
-                html: '<span><b>R</b></span>',
-                iconSize: [30, 38],
-                iconAnchor: [15, 36],
-            }),
+            icon: createTruckMapIcon('buyer-order-map-marker rider-live-marker'),
         }).addTo(map).bindTooltip(`${riderName} · live location`);
     }, [riderName, riderPoint?.[0], riderPoint?.[1]]);
 
@@ -160,21 +141,13 @@ export function OrderRouteMap({
         const timeout = window.setTimeout(() => controller.abort(), 12_000);
         let active = true;
 
-        fetch(`https://router.project-osrm.org/route/v1/driving/${riderPoint[1]},${riderPoint[0]};${sellerPoint[1]},${sellerPoint[0]}?overview=full&geometries=geojson`, {
-            signal: controller.signal,
-        }).then(async (response) => {
-            if (!response.ok) throw new Error('Road routing service returned an error.');
-            const result = await response.json() as RouteResponse;
-            const routeCoordinates = result.routes?.[0]?.geometry?.coordinates;
-            if (!routeCoordinates || routeCoordinates.length < 2) throw new Error('No drivable road route was found.');
+        fetchRoadRoute([riderPoint, sellerPoint], controller.signal).then((roadRoute) => {
             if (!active) return;
 
-            const roadRoute = routeCoordinates.map(([longitude, latitude]) => L.latLng(latitude, longitude));
-            riderRouteRef.current = L.polyline(roadRoute, {
-                color: '#ed7d31',
-                weight: 5,
-                opacity: 0.9,
-            }).addTo(map).bindTooltip(`Rider to seller · ${riderName}`);
+            riderRouteRef.current = addRoadTrail(roadRoute, '#d86f3e').addTo(map);
+            riderRouteRef.current.eachLayer((layer) => {
+                if (layer instanceof L.Polyline) layer.bindTooltip(`Rider to seller · ${riderName}`);
+            });
             map.fitBounds(L.latLngBounds([sellerPoint, buyerPoint, ...roadRoute]), { padding: [36, 36], maxZoom: 15 });
         }).catch(() => {
             if (active) setRiderRouteError('The road route from the rider to the seller is temporarily unavailable.');
@@ -208,6 +181,12 @@ export function OrderRouteMap({
     return <section className="buyer-order-route-map" aria-label="Seller to buyer route">
         <h3>Seller-to-buyer road route</h3>
         <div className="buyer-order-route-map-canvas" ref={containerRef} role="img" aria-label={`Map showing the route from seller ${sellerName} to buyer ${buyerName}`} />
+        <div className="farmgate-map-legend" aria-label="Map legend">
+            {riderPoint && <span><i className="farmgate-map-legend-truck"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h11v11H3zM14 10h4l3 3v4h-7z" /><circle cx="7.5" cy="18" r="1.8" /><circle cx="17.5" cy="18" r="1.8" /></svg></i>Rider live location</span>}
+            <span><i className="farmgate-map-legend-dot is-pickup">S</i>Seller pickup</span>
+            <span><i className="farmgate-map-legend-dot is-dropoff">B</i>Buyer drop-off</span>
+            <span><i className="farmgate-map-legend-route" />Road route</span>
+        </div>
         {routeLoading && <p className="buyer-order-route-help" role="status">Loading road route…</p>}
         {routeError && <p className="buyer-order-route-help" role="status">{routeError}</p>}
         {riderPoint && riderRouteError && <p className="buyer-order-route-help" role="status">{riderRouteError}</p>}

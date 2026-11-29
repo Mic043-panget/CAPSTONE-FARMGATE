@@ -1,7 +1,10 @@
 import React from 'react';
+import { ViewDetailsAction } from '../../shared/components/Button';
 import api from '../../lib/api';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { Pagination } from '../../shared/components/Pagination';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 
 type Payout = {
     reference: string;
@@ -181,6 +184,8 @@ export function RiderEarningsPage({ onError }: { onError: (message: string) => v
                 <section className="rider-earnings-panel rider-earnings-chart-panel" aria-labelledby="rider-earnings-chart-title">
                     <div className="rider-earnings-panel-heading">
                         <div><span className="rider-earnings-panel-icon"><EarningsIcon name="overview" /></span><h3 id="rider-earnings-chart-title">Earnings overview</h3></div>
+                    </div>
+                    <ExpandableFilters className="rider-earnings-chart-filters" activeFilterCount={Number(period !== 'this_month')} onReset={() => setPeriod('this_month')}>
                         <label className="rider-earnings-period">Period
                             <select value={period} onChange={(event) => {
                                 const nextPeriod = event.currentTarget.value;
@@ -191,7 +196,7 @@ export function RiderEarningsPage({ onError }: { onError: (message: string) => v
                                 <option value="all_recent">All recent records</option>
                             </select>
                         </label>
-                    </div>
+                    </ExpandableFilters>
                     {points.some((point) => point.amount > 0) ? <>
                         <div className="rider-earnings-chart" role="list" aria-label="Eligible delivery earnings by period">
                             {points.map((point) => <div className="rider-earnings-chart-column" role="listitem" aria-label={`${point.label}: ${money(point.amount)}`} key={`${period}-${point.sortKey}`}>
@@ -230,8 +235,8 @@ export function RiderEarningsPage({ onError }: { onError: (message: string) => v
                             <td data-label="Method">{payoutMethod(payout)}</td>
                             <td data-label="Status"><span className={`rider-earnings-status ${payoutStatusClass(payout.status)}`}>{label(payout.status)}</span></td>
                             <td data-label="Details / receipt"><details className="rider-earnings-payout-details">
-                                <summary>View details</summary>
-                                <div><span>Method</span><strong>{payoutMethod(payout)}</strong>{destination && <><span>Destination</span><strong>{destination}</strong></>}{payout.receipt_url && <a href={payout.receipt_url} target="_blank" rel="noreferrer">View private receipt</a>}</div>
+                                <ViewDetailsAction asSummary contextLabel={`payout ${payout.reference}`} />
+                                <div><span>Method</span><strong>{payoutMethod(payout)}</strong>{destination && <><span>Destination</span><strong>{destination}</strong></>}{payout.receipt_url && <PrivateFileViewer url={payout.receipt_url} fileName={`farmgate-rider-payout-receipt-${payout.reference}`} title="Rider payout receipt" />}</div>
                             </details></td>
                         </tr>;
                     })}</tbody>

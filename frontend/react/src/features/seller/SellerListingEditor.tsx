@@ -1,8 +1,9 @@
 import React from 'react';
 import api, { initializeCsrf } from '../../lib/api';
 import { ValidatedField } from '../../shared/components/ValidatedField';
+import { useFormValidation } from '../../shared/hooks/useFormValidation';
 import type { Category, Listing } from '../../shared/types';
-import { positiveNumber, required } from '../../shared/validation';
+import { positiveNumber, required, wholeNumber } from '../../shared/validation';
 
 type EditableListing = Listing & {
     breed?: string | null;
@@ -39,6 +40,45 @@ export function SellerListingEditor({ listing, categories, onSaved, onCancel, on
     const [vaccinationInformation, setVaccinationInformation] = React.useState(listing.vaccination_information ?? '');
     const [saving, setSaving] = React.useState(false);
     const [submitAttempt, setSubmitAttempt] = React.useState(0);
+    const formRef = React.useRef<HTMLFormElement>(null);
+    const values = {
+        name,
+        categoryId,
+        pricingType,
+        price,
+        quantity,
+        breed,
+        sex,
+        ageMonths,
+        estimatedWeight,
+        description,
+        pickupLocation,
+        healthInformation,
+        vaccinationInformation,
+    };
+    const validation = useFormValidation(values, {
+        rules: {
+            name: (value) => required(value, 'Listing name'),
+            categoryId: (value) => required(value, 'Category'),
+            pricingType: (value) => required(value, 'Pricing type'),
+            price: (value) => positiveNumber(value, 'Price'),
+            quantity: (value) => wholeNumber(value, 'Quantity', 1),
+            ageMonths: (value) => value.trim() ? wholeNumber(value, 'Age in months', 0) : null,
+            estimatedWeight: (value) => value.trim() ? positiveNumber(value, 'Estimated weight') : null,
+        },
+        fieldNameMap: {
+            category_id: 'categoryId',
+            pricing_type: 'pricingType',
+            age_months: 'ageMonths',
+            estimated_weight_kg: 'estimatedWeight',
+            price_per_kilo: 'price',
+            price_per_head: 'price',
+            pickup_location: 'pickupLocation',
+            health_information: 'healthInformation',
+            vaccination_information: 'vaccinationInformation',
+        },
+        formRef,
+    });
 
     React.useEffect(() => {
         headingRef.current?.focus();
@@ -49,16 +89,8 @@ export function SellerListingEditor({ listing, categories, onSaved, onCancel, on
         setSubmitAttempt((attempt) => attempt + 1);
         const quantityValue = Number(quantity);
         const ageValue = ageMonths === '' ? null : Number(ageMonths);
-        const validationError = required(name, 'Listing name')
-            ?? required(categoryId, 'Category')
-            ?? positiveNumber(price, 'Price')
-            ?? (!Number.isInteger(quantityValue) || quantityValue <= 0 ? 'Quantity must be a positive whole number.' : null)
-            ?? (ageValue !== null && (!Number.isInteger(ageValue) || ageValue < 0) ? 'Age must be a whole number of months.' : null)
-            ?? (estimatedWeight !== '' && Number(estimatedWeight) <= 0 ? 'Estimated weight must be greater than zero.' : null);
-        if (validationError) {
-            onError(validationError);
-            return;
-        }
+        if (!validation.validateForm().isValid) return;
+        const submittedValues = { ...values };
 
         setSaving(true);
         try {
@@ -69,7 +101,7 @@ export function SellerListingEditor({ listing, categories, onSaved, onCancel, on
                 breed: breed.trim() || null,
                 sex: sex.trim() || null,
                 age_months: ageValue,
-                estimated_weight_kg: estimatedWeight || null,
+                estimated_weight_kg: estimatedWeight.trim() || null,
                 quantity: quantityValue,
                 description: description.trim() || null,
                 pickup_location: pickupLocation.trim() || null,
@@ -79,36 +111,45 @@ export function SellerListingEditor({ listing, categories, onSaved, onCancel, on
                 price_per_kilo: pricingType === 'PER_KILO' ? price : null,
                 price_per_head: pricingType === 'PER_HEAD' ? price : null,
             });
+            validation.resetValidation();
             onSaved();
         } catch (requestError: any) {
-            onError(requestError.userMessage ?? requestError.response?.data?.message ?? 'The listing could not be updated.');
+            const fallbackMessage = requestError.userMessage
+                ?? requestError.response?.data?.message
+                ?? 'The listing could not be updated.';
+            const appliedErrors = validation.applyBackendErrors(
+                requestError.response?.data?.errors,
+                submittedValues,
+                fallbackMessage,
+            );
+            if (appliedErrors.formMessage) onError(appliedErrors.formMessage);
+            else if (appliedErrors.mappedFields.length === 0) onError(fallbackMessage);
         } finally {
             setSaving(false);
         }
     }
 
-    return <form className="seller-listing-editor" noValidate onSubmit={saveListing} aria-labelledby={`edit-listing-title-${listing.id}`}>
+    return <form ref={formRef} className="seller-listing-editor" noValidate onSubmit={saveListing} aria-labelledby={`edit-listing-title-${listing.id}`}>
         <h3 ref={headingRef} id={`edit-listing-title-${listing.id}`} tabIndex={-1}>Edit {listing.name}</h3>
         <div className="seller-listing-editor-fields">
-            <ValidatedField validationTrigger={submitAttempt} label="Listing name" value={name} onChange={setName} validate={(value) => required(value, 'Listing name')} maxLength={180} />
-            <ValidatedField validationTrigger={submitAttempt} as="select" label="Category" value={categoryId} onChange={setCategoryId} validate={(value) => required(value, 'Category')}>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</ValidatedField>
-            <ValidatedField as="select" label="Pricing type" value={pricingType} onChange={(value) => {
+            <ValidatedField name="name" serverError={validation.serverErrors.name} validationTrigger={submitAttempt} label="Listing name" value={name} onChange={(value) => { validation.markFieldChanged('name'); setName(value); }} validate={validation.validatorFor('name')} maxLength={180} />
+            <ValidatedField name="categoryId" serverError={validation.serverErrors.categoryId} validationTrigger={submitAttempt} as="select" label="Category" value={categoryId} onChange={(value) => { validation.markFieldChanged('categoryId'); setCategoryId(value); }} validate={validation.validatorFor('categoryId')}>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</ValidatedField>
+            <ValidatedField name="pricingType" serverError={validation.serverErrors.pricingType} validationTrigger={submitAttempt} as="select" label="Pricing type" value={pricingType} onChange={(value) => {
+                validation.markFieldChanged('pricingType');
+                validation.markFieldChanged('price');
                 setPricingType(value as 'PER_KILO' | 'PER_HEAD');
                 setPrice('');
             }}><option value="PER_HEAD">Per head</option><option value="PER_KILO">Per kilo</option></ValidatedField>
-            <ValidatedField validationTrigger={submitAttempt} label="Price" type="number" value={price} onChange={setPrice} validate={(value) => positiveNumber(value, 'Price')} />
-            <ValidatedField validationTrigger={submitAttempt} label="Available quantity" type="number" value={quantity} onChange={setQuantity} validate={(value) => {
-                const number = Number(value);
-                return Number.isInteger(number) && number > 0 ? null : 'Quantity must be a positive whole number.';
-            }} />
-            <ValidatedField label="Breed" value={breed} onChange={setBreed} maxLength={120} />
-            <ValidatedField label="Sex" value={sex} onChange={setSex} maxLength={20} />
-            <ValidatedField label="Age (months)" type="number" value={ageMonths} onChange={setAgeMonths} />
-            <ValidatedField label="Estimated weight (kg)" type="number" value={estimatedWeight} onChange={setEstimatedWeight} />
-            <ValidatedField as="textarea" label="Description" value={description} onChange={setDescription} maxLength={5000} />
-            <ValidatedField label="Pickup location details" value={pickupLocation} onChange={setPickupLocation} maxLength={500} />
-            <ValidatedField as="textarea" label="Health information" value={healthInformation} onChange={setHealthInformation} maxLength={3000} />
-            <ValidatedField as="textarea" label="Vaccination information" value={vaccinationInformation} onChange={setVaccinationInformation} maxLength={3000} />
+            <ValidatedField name="price" serverError={validation.serverErrors.price} validationTrigger={submitAttempt} label="Price" type="number" value={price} onChange={(value) => { validation.markFieldChanged('price'); setPrice(value); }} validate={validation.validatorFor('price')} />
+            <ValidatedField name="quantity" serverError={validation.serverErrors.quantity} validationTrigger={submitAttempt} label="Available quantity" type="number" value={quantity} onChange={(value) => { validation.markFieldChanged('quantity'); setQuantity(value); }} validate={validation.validatorFor('quantity')} />
+            <ValidatedField name="breed" serverError={validation.serverErrors.breed} validationTrigger={submitAttempt} label="Breed" value={breed} onChange={(value) => { validation.markFieldChanged('breed'); setBreed(value); }} maxLength={120} />
+            <ValidatedField name="sex" serverError={validation.serverErrors.sex} validationTrigger={submitAttempt} label="Sex" value={sex} onChange={(value) => { validation.markFieldChanged('sex'); setSex(value); }} maxLength={20} />
+            <ValidatedField name="ageMonths" serverError={validation.serverErrors.ageMonths} validationTrigger={submitAttempt} label="Age (months)" type="number" value={ageMonths} onChange={(value) => { validation.markFieldChanged('ageMonths'); setAgeMonths(value); }} validate={validation.validatorFor('ageMonths')} />
+            <ValidatedField name="estimatedWeight" serverError={validation.serverErrors.estimatedWeight} validationTrigger={submitAttempt} label="Estimated weight (kg)" type="number" value={estimatedWeight} onChange={(value) => { validation.markFieldChanged('estimatedWeight'); setEstimatedWeight(value); }} validate={validation.validatorFor('estimatedWeight')} />
+            <ValidatedField name="description" serverError={validation.serverErrors.description} validationTrigger={submitAttempt} as="textarea" label="Description" value={description} onChange={(value) => { validation.markFieldChanged('description'); setDescription(value); }} maxLength={5000} />
+            <ValidatedField name="pickupLocation" serverError={validation.serverErrors.pickupLocation} validationTrigger={submitAttempt} label="Pickup location details" value={pickupLocation} onChange={(value) => { validation.markFieldChanged('pickupLocation'); setPickupLocation(value); }} maxLength={500} />
+            <ValidatedField name="healthInformation" serverError={validation.serverErrors.healthInformation} validationTrigger={submitAttempt} as="textarea" label="Health information" value={healthInformation} onChange={(value) => { validation.markFieldChanged('healthInformation'); setHealthInformation(value); }} maxLength={3000} />
+            <ValidatedField name="vaccinationInformation" serverError={validation.serverErrors.vaccinationInformation} validationTrigger={submitAttempt} as="textarea" label="Vaccination information" value={vaccinationInformation} onChange={(value) => { validation.markFieldChanged('vaccinationInformation'); setVaccinationInformation(value); }} maxLength={3000} />
         </div>
         <div className="seller-listing-editor-actions">
             <button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</button>
