@@ -73,7 +73,8 @@ class FeedbackDisputeTest extends TestCase
             ->assertOk()
             ->assertJsonPath('complaints.data.0.id', $complaintId)
             ->assertJsonPath('complaints.data.0.case_reference', $caseReference)
-            ->assertJsonPath('action_required_total', 1);
+            ->assertJsonPath('action_required_total', 1)
+            ->assertJsonPath('return_action_required_total', 0);
         $this->assertDatabaseHas('complaint_status_histories', ['complaint_id' => $complaintId, 'to_status' => ComplaintStatus::OPEN->value]);
     }
 
@@ -112,6 +113,18 @@ class FeedbackDisputeTest extends TestCase
                 ->assertJsonPath('complaints.data.0.order.order_reference', $order->order_reference)
                 ->assertJsonPath('complaints.data.0.case_type', 'RETURN_REFUND');
         }
+        $this->actingAs($seller)->getJson('/api/seller/complaints')
+            ->assertOk()
+            ->assertJsonPath('return_action_required_total', 1);
+        $this->getJson('/api/seller/complaints?case_type=RETURN_REFUND')
+            ->assertOk()
+            ->assertJsonPath('complaints.total', 1)
+            ->assertJsonPath('action_required_total', 1)
+            ->assertJsonPath('return_action_required_total', 1);
+        $this->getJson('/api/seller/complaints?case_type=COMPLAINT')
+            ->assertOk()
+            ->assertJsonPath('complaints.total', 0)
+            ->assertJsonPath('return_action_required_total', 1);
     }
 
     public function test_admin_resolution_requires_reason_and_records_history(): void
@@ -288,7 +301,7 @@ class FeedbackDisputeTest extends TestCase
         $admin = User::factory()->create(['role' => Role::ADMIN]);
         $order = $this->orderWithListing($buyer, $seller, [
             'payment_method' => 'COD',
-            'payment_status' => 'UNPAID',
+            'payment_status' => 'PAID',
             'total_amount' => 600,
         ], 3, 200);
 
@@ -314,7 +327,7 @@ class FeedbackDisputeTest extends TestCase
             ->assertOk()->assertJsonPath('complaint.refund_status', 'PAID')
             ->assertJsonPath('complaint.status', 'RESOLVED');
         $this->assertDatabaseHas('complaints', ['id' => $caseId, 'payout_reference' => 'BANK-TRANSFER-01', 'refund_status' => 'PAID']);
-        $this->assertDatabaseHas('order_activities', ['order_id' => $order->id, 'activity_key' => 'COD_PAYOUT_RECORDED']);
+        $this->assertDatabaseHas('order_activities', ['order_id' => $order->id, 'activity_key' => 'MANUAL_REFUND_RECORDED']);
         $this->actingAs($admin)->get("/api/cases/{$caseId}/payout-evidence")->assertOk()
             ->assertHeader('Content-Type', 'image/webp');
 
@@ -328,28 +341,17 @@ class FeedbackDisputeTest extends TestCase
         ])->assertStatus(422);
     }
 
-    public function test_paymongo_refund_requires_admin_approval_and_provider_confirmation(): void
+    public function test_paid_wallet_order_refund_is_completed_manually_after_external_transfer(): void
     {
+        Http::fake();
         $buyer = User::factory()->create(['role' => Role::BUYER]);
         $seller = User::factory()->create(['role' => Role::SELLER]);
         $admin = User::factory()->create(['role' => Role::ADMIN]);
         $order = $this->orderWithListing($buyer, $seller, [
             'payment_method' => 'GCASH',
             'payment_status' => 'PAID',
-            'paymongo_checkout_session_id' => 'cs_test_case',
             'total_amount' => 200,
         ], 1, 200);
-        config(['services.paymongo.secret_key' => 'sk_test_fake']);
-        Http::fake([
-            'api.paymongo.com/v2/checkout_sessions/cs_test_case' => Http::response([
-                'data' => ['attributes' => ['payments' => [['id' => 'pay_test_case']]]],
-            ]),
-            'api.paymongo.com/v2/refunds' => Http::response([
-                'data' => ['id' => 'ref_test_case', 'attributes' => ['status' => 'pending']],
-            ]),
-            'api.paymongo.com/v2/refunds/ref_test_case' => Http::sequence()
-                ->push(['data' => ['attributes' => ['status' => 'succeeded', 'payment_id' => 'pay_test_case', 'amount' => 20000]]], 200),
-        ]);
         $item = $order->items()->first();
         $case = $this->actingAs($buyer)->postJson("/api/orders/{$order->id}/return-refund", [
             'reason' => 'Damaged',
@@ -359,26 +361,33 @@ class FeedbackDisputeTest extends TestCase
         ])->assertCreated()->json('complaint');
 
         $this->actingAs($admin)->postJson("/api/admin/complaints/{$case['id']}/refund-approval", ['amount' => 200])
-            ->assertOk()->assertJsonPath('complaint.refund_status', 'PENDING_PROVIDER')
+            ->assertOk()->assertJsonPath('complaint.refund_status', 'MANUAL_ACTION_REQUIRED')
             ->assertJsonPath('complaint.status', 'UNDER_REVIEW');
         $this->actingAs($admin)->postJson("/api/admin/complaints/{$case['id']}/refund-approval", ['amount' => 200])->assertStatus(409);
-        $this->actingAs($admin)->postJson("/api/admin/complaints/{$case['id']}/refund-sync", [])
-            ->assertOk()->assertJsonPath('complaint.refund_status', 'PAID')
+        $this->actingAs($admin)->postJson("/api/admin/complaints/{$case['id']}/manual-payout", [
+            'payout_reference' => 'WALLET-REFUND-01',
+        ])->assertOk()->assertJsonPath('complaint.refund_status', 'PAID')
             ->assertJsonPath('complaint.status', 'RESOLVED');
-        Http::assertSentCount(3);
+        $this->assertDatabaseHas('complaints', [
+            'id' => $case['id'],
+            'payout_reference' => 'WALLET-REFUND-01',
+            'refund_status' => 'PAID',
+        ]);
+        Http::assertNothingSent();
     }
 
-    public function test_admin_can_reconcile_action_required_paymongo_refund_by_provider_id(): void
+    public function test_legacy_provider_refund_record_is_preserved_without_a_processing_route(): void
     {
+        Http::fake();
         $buyer = User::factory()->create(['role' => Role::BUYER]);
         $seller = User::factory()->create(['role' => Role::SELLER]);
         $admin = User::factory()->create(['role' => Role::ADMIN]);
         $order = $this->orderWithListing($buyer, $seller, [
             'payment_method' => 'GCASH',
             'payment_status' => 'PAID',
-            'paymongo_checkout_session_id' => 'cs_reconcile_case',
             'total_amount' => 100,
         ], 1, 100);
+        $order->forceFill(['paymongo_checkout_session_id' => 'legacy-checkout-session'])->save();
         $case = Complaint::create([
             'order_id' => $order->id,
             'opened_by' => $buyer->id,
@@ -390,31 +399,24 @@ class FeedbackDisputeTest extends TestCase
             'return_method' => 'REFUND_ONLY',
             'requested_amount' => 100,
             'approved_refund_amount' => 100,
-            'refund_status' => 'ACTION_REQUIRED',
-            'paymongo_payment_id' => 'pay_reconcile_case',
+            'refund_status' => 'PENDING_PROVIDER',
+            'paymongo_payment_id' => 'legacy-payment',
+            'paymongo_refund_id' => 'legacy-refund',
             'approved_by' => $admin->id,
         ]);
-        config(['services.paymongo.secret_key' => 'sk_test_fake']);
-        Http::fake([
-            'api.paymongo.com/v2/refunds/ref_manual_case' => Http::response([
-                'data' => ['attributes' => [
-                    'status' => 'succeeded',
-                    'payment_id' => 'pay_reconcile_case',
-                    'amount' => 10000,
-                ]],
-            ]),
-        ]);
-
-        $this->actingAs($admin)->postJson("/api/admin/complaints/{$case->id}/refund-sync", [
-            'paymongo_refund_id' => 'ref_manual_case',
-        ])->assertOk()->assertJsonPath('complaint.refund_status', 'PAID');
+        $this->actingAs($admin)->postJson("/api/admin/complaints/{$case->id}/refund-sync", [])
+            ->assertNotFound();
 
         $this->assertDatabaseHas('complaints', [
             'id' => $case->id,
-            'paymongo_refund_id' => 'ref_manual_case',
-            'refund_status' => 'PAID',
+            'paymongo_refund_id' => 'legacy-refund',
+            'refund_status' => 'PENDING_PROVIDER',
         ]);
-        Http::assertSentCount(1);
+        $this->assertDatabaseHas('orders', [
+            'id' => $order->id,
+            'paymongo_checkout_session_id' => 'legacy-checkout-session',
+        ]);
+        Http::assertNothingSent();
     }
 
     public function test_unanswered_case_escalates_to_admin_after_seller_deadline(): void

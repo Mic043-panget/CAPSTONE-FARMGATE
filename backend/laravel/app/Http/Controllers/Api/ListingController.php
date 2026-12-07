@@ -21,7 +21,6 @@ use App\Services\SellerPickupLocationService;
 use App\Services\SystemSettingsService;
 use App\Support\LivestockCategorySynonyms;
 use App\Support\SellerInventoryListingKey;
-use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -85,7 +84,8 @@ class ListingController extends Controller
         }
         $query = LivestockListing::query()
             ->withMarketplaceMetrics()
-            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->with(['category', 'images', 'seller:id,name,requires_verification_for_publication', 'seller.sellerProfile:user_id,shop_name,business_name,shop_description,shop_image_path,is_verified,verification_status,selling_paused_at,away_until,opening_hours,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->publiclyVisible()
             ->where('status', ListingStatus::ACTIVE);
         if ($request->boolean('promotions')) {
             $now = now();
@@ -278,6 +278,7 @@ class ListingController extends Controller
         );
 
         $listings = LivestockListing::query()
+            ->publiclyVisible()
             ->whereIn('id', $input['listing_ids'])
             ->where('status', ListingStatus::ACTIVE)
             ->with('seller.sellerProfile:user_id,pickup_location_confirmed,latitude,longitude')
@@ -305,6 +306,7 @@ class ListingController extends Controller
     public function show(LivestockListing $listing, SystemSettingsService $settings, PromotionPricingService $promotionPricing): JsonResponse
     {
         abort_unless($listing->status === ListingStatus::ACTIVE, 404);
+        abort_unless($listing->isPubliclyVisible(), 404);
 
         $expirationDays = max(0, $settings->getInt('listing_expiration_days'));
         if ($expirationDays > 0 && $listing->created_at->lt(now()->subDays($expirationDays))) {
@@ -313,12 +315,14 @@ class ListingController extends Controller
 
         $listing = LivestockListing::query()
             ->withMarketplaceMetrics()
-            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->with(['category', 'images', 'seller:id,name,requires_verification_for_publication', 'seller.sellerProfile:user_id,shop_name,business_name,shop_description,shop_image_path,is_verified,verification_status,selling_paused_at,away_until,opening_hours,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->publiclyVisible()
             ->whereKey($listing->id)
             ->firstOrFail();
         $related = LivestockListing::query()
             ->withMarketplaceMetrics()
-            ->with(['category', 'images', 'seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->with(['category', 'images', 'seller:id,name,requires_verification_for_publication', 'seller.sellerProfile:user_id,shop_name,business_name,shop_description,shop_image_path,is_verified,verification_status,selling_paused_at,away_until,opening_hours,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->publiclyVisible()
             ->where('status', ListingStatus::ACTIVE)
             ->where('category_id', $listing->category_id)
             ->whereKeyNot($listing->id)
@@ -378,8 +382,10 @@ class ListingController extends Controller
             }
             $profile = $seller->sellerProfile;
             $seller->setAttribute('shop_name', filled($profile?->shop_name) ? $profile->shop_name : $profile?->business_name);
-            $seller->setAttribute('shop_image_url', $profile?->shop_image_path ? Storage::disk('public')->url($profile->shop_image_path) : null);
-            $seller->setAttribute('is_verified', $profile?->verification_status === 'VERIFIED');
+            $seller->setAttribute('shop_description', $profile?->shop_description);
+            $seller->setAttribute('away_until', $profile?->away_until?->isFuture() ? $profile->away_until->setTimezone('Asia/Manila')->toIso8601String() : null);
+            $seller->setAttribute('shop_image_url', $profile?->shopImageUrl($seller));
+            $seller->setAttribute('is_verified', $profile?->verification_status === 'VERIFIED' && (bool) $profile->is_verified);
             $listing->setAttribute('public_pickup_location', $profile?->publicPickupLocation());
             $seller->unsetRelation('sellerProfile');
         }
@@ -476,7 +482,7 @@ class ListingController extends Controller
                 return $listing->load(['category', 'images']);
             });
         } catch (\Throwable $exception) {
-            Storage::disk('public')->delete($storedPaths);
+            $this->cleanupListingImagePaths($storedPaths);
             throw $exception;
         }
 
@@ -506,7 +512,7 @@ class ListingController extends Controller
                 }
             });
         } catch (\Throwable $exception) {
-            Storage::disk('public')->delete($storedPaths);
+            $this->cleanupListingImagePaths($storedPaths);
             throw $exception;
         }
 
@@ -632,6 +638,12 @@ class ListingController extends Controller
             'image_files.*' => ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:10240', new ValidFarmgateImage],
         ]);
 
+        if ($request->user()?->requires_verification_for_publication && filled($data['images'] ?? [])) {
+            throw ValidationException::withMessages([
+                'images' => 'Upload listing photos directly to keep your private shop images protected.',
+            ]);
+        }
+
         if (count($data['images'] ?? []) + count($data['image_files'] ?? []) > 5) {
             throw ValidationException::withMessages([
                 'image_files' => 'A listing can have at most five photos.',
@@ -644,7 +656,7 @@ class ListingController extends Controller
     /**
      * @param  array<int, string>  $urls
      * @param  array<int, UploadedFile>  $files
-     * @param  array<int, string>  $storedPaths
+     * @param  array<int, array{disk: string, path: string}>  $storedPaths
      */
     private function saveListingImages(LivestockListing $listing, array $urls, array $files, array &$storedPaths): void
     {
@@ -653,14 +665,27 @@ class ListingController extends Controller
         }
 
         foreach ($files as $index => $file) {
-            $path = app(ImageUploadService::class)->storeOptimized($file, 'listing-images', 'public');
-            $storedPaths[] = $path;
-            /** @var FilesystemAdapter $publicDisk */
-            $publicDisk = Storage::disk('public');
-            $listing->images()->create([
-                'url' => $publicDisk->url($path),
+            $seller = $listing->seller()->firstOrFail();
+            $disk = $seller->requires_verification_for_publication ? 'seller_private' : 'public';
+            $path = app(ImageUploadService::class)->storeOptimized($file, 'listing-images', $disk);
+            $storedPaths[] = ['disk' => $disk, 'path' => $path];
+            $image = $listing->images()->create([
+                'url' => $disk === 'public' ? Storage::disk('public')->url($path) : $path,
                 'sort_order' => count($urls) + $index,
             ]);
+            if ($disk === 'seller_private') {
+                $image->forceFill(['storage_disk' => $disk])->save();
+            }
+        }
+    }
+
+    /**
+     * @param  array<int, array{disk: string, path: string}>  $storedPaths
+     */
+    private function cleanupListingImagePaths(array $storedPaths): void
+    {
+        foreach ($storedPaths as $storedPath) {
+            Storage::disk($storedPath['disk'])->delete($storedPath['path']);
         }
     }
 }

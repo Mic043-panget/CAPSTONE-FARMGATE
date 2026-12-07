@@ -86,6 +86,7 @@ class NotificationController extends Controller
                 'order_notifications' => $user->accountPreferenceEnabled('order_notifications'),
                 'chat_notifications' => $user->accountPreferenceEnabled('chat_notifications'),
                 'event_notifications' => $user->accountPreferenceEnabled('event_notifications'),
+                'shop_announcement_notifications' => $user->accountPreferenceEnabled('shop_announcement_notifications', false),
             ],
             ...$this->unreadCounts($user),
         ]);

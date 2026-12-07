@@ -24,7 +24,7 @@ class ReportController extends Controller
             'status' => ['nullable', 'string', 'max:40'],
             'order_status' => ['nullable', 'string', 'in:PENDING_CONFIRMATION,CONFIRMED,PREPARING,READY_FOR_PICKUP,FULFILLING,COMPLETED,CANCELLED,REJECTED'],
             'payment_status' => ['nullable', 'string', 'in:PENDING,PAID,UNPAID,FAILED'],
-            'payment_method' => ['nullable', 'string', 'in:COD,GCASH,CARD,GOOGLE_PAY'],
+            'payment_method' => ['nullable', 'string', 'in:COD,GCASH,QRPH'],
             'role' => ['nullable', 'string', 'in:ADMIN,SELLER,BUYER,RIDER'],
             'account_status' => ['nullable', 'string', 'in:VERIFIED,UNVERIFIED'],
             'complaint_type' => ['nullable', 'string', 'max:120'],

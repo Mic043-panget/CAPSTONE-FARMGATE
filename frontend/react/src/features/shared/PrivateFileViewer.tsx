@@ -10,6 +10,8 @@ type PrivateFileViewerProps = {
     fileName: string;
     mimeType?: string | null;
     title: string;
+    actionLabel?: string;
+    showLabelOnMobile?: boolean;
 };
 
 const mimeExtensions: Record<string, string> = {
@@ -83,6 +85,8 @@ export function PrivateFileViewer({
     fileName,
     mimeType,
     title,
+    actionLabel,
+    showLabelOnMobile,
 }: PrivateFileViewerProps) {
     const [open, setOpen] = React.useState(false);
     const [fileUrl, setFileUrl] = React.useState('');
@@ -174,7 +178,7 @@ export function PrivateFileViewer({
     const supportedVideo = ['video/mp4', 'video/quicktime', 'video/webm'].includes(contentType);
 
     return <>
-        <ViewDetailsAction contextLabel={title} hasPopup="dialog" onClick={() => setOpen(true)} />
+        <ViewDetailsAction contextLabel={title} actionLabel={actionLabel} showLabelOnMobile={showLabelOnMobile} hasPopup="dialog" onClick={() => setOpen(true)} />
         {open && createPortal(<div className="private-file-viewer-backdrop" role="presentation" onMouseDown={(event) => {
             if (event.target === event.currentTarget) setOpen(false);
         }}>

@@ -4,6 +4,7 @@ type CompressionOptions = {
     minDimension: number;
     qualities: number[];
     purpose: string;
+    preserveOriginalIfWithinLimit?: boolean;
 };
 
 async function compressImage(file: File, options: CompressionOptions): Promise<File> {
@@ -14,6 +15,13 @@ async function compressImage(file: File, options: CompressionOptions): Promise<F
         throw new Error(`This ${options.purpose} photo could not be opened. Choose a valid JPEG, PNG, or WebP image and try again.`);
     }
     try {
+        const longestOriginalSide = Math.max(bitmap.width, bitmap.height);
+        if (options.preserveOriginalIfWithinLimit
+            && file.size <= options.maxBytes
+            && longestOriginalSide <= options.maxDimension) {
+            return file;
+        }
+
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d');
         if (!context) {
@@ -75,6 +83,17 @@ export function compressDeliveryProofImage(file: File): Promise<File> {
         minDimension: 800,
         qualities: [0.9, 0.84, 0.78, 0.7, 0.62],
         purpose: 'delivery proof',
+    });
+}
+
+export function compressEvidenceImage(file: File): Promise<File> {
+    return compressImage(file, {
+        maxBytes: 2 * 1024 * 1024,
+        maxDimension: 2560,
+        minDimension: 1024,
+        qualities: [0.94, 0.9, 0.86, 0.82, 0.78, 0.72],
+        purpose: 'evidence',
+        preserveOriginalIfWithinLimit: true,
     });
 }
 

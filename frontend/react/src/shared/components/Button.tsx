@@ -67,6 +67,8 @@ type ViewDetailsActionProps = {
     asSummary?: boolean;
     disclosure?: boolean;
     iconVariant?: 'default' | 'eye';
+    actionLabel?: string;
+    showLabelOnMobile?: boolean;
 };
 
 export function ViewDetailsAction({
@@ -81,8 +83,12 @@ export function ViewDetailsAction({
     asSummary,
     disclosure,
     iconVariant = 'default',
+    actionLabel = 'View full details',
+    showLabelOnMobile = false,
 }: ViewDetailsActionProps) {
     const isDisclosure = disclosure ?? expanded !== undefined;
+    const label = isDisclosure ? expanded ? 'Hide details' : 'View details' : actionLabel;
+    const className = `farmgate-view-details-button${showLabelOnMobile ? ' farmgate-view-details-button--mobile-label' : ''}`;
     const content = <>
         {loading
             ? <span className="farmgate-view-details-spinner" aria-hidden="true" />
@@ -98,19 +104,19 @@ export function ViewDetailsAction({
             : <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h5" />
             </svg>}
-        <span>{disclosure ? expanded ? 'Hide details' : 'View details' : 'View full details'}</span>
+        <span>{label}</span>
     </>;
 
     if (asSummary) {
-        return <summary className="farmgate-view-details-button" aria-label={`View full details for ${contextLabel}`}>{content}</summary>;
+        return <summary className={className} aria-label={`${label} for ${contextLabel}`}>{content}</summary>;
     }
 
     return <button
         type="button"
-        className="farmgate-view-details-button"
+        className={className}
         onClick={onClick}
         disabled={disabled || loading}
-        aria-label={`${isDisclosure ? expanded ? 'Hide details' : 'View details' : 'View full details'} for ${contextLabel}`}
+        aria-label={`${label} for ${contextLabel}`}
         aria-expanded={expanded}
         aria-controls={controls}
         aria-busy={loading || undefined}

@@ -1,0 +1,18 @@
+@media (max-width: 700px) {
+    .seller-shop-page .seller-shop-header {
+        align-items: start;
+        grid-template-columns: 76px minmax(0, 1fr);
+    }
+
+    .seller-shop-page .seller-shop-actions {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+        min-width: 0;
+    }
+
+    .seller-shop-page .seller-shop-chat {
+        flex: 1 1 100%;
+        max-width: 100%;
+        min-width: 0;
+    }
+}

@@ -13,6 +13,7 @@ use Illuminate\Contracts\Auth\CanResetPassword;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -28,6 +29,15 @@ class User extends Authenticatable implements CanResetPassword, MustVerifyEmail
     /** @use HasFactory<UserFactory> */
     use CanResetPasswordTrait, HasApiTokens, HasFactory, Notifiable, SoftDeletes {
         notify as protected notifyUsingLaravelChannels;
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (User $user): void {
+            if (! array_key_exists('feature_introductions_enabled', $user->getAttributes())) {
+                $user->forceFill(['feature_introductions_enabled' => true]);
+            }
+        });
     }
 
     public function notify($instance)
@@ -56,6 +66,62 @@ class User extends Authenticatable implements CanResetPassword, MustVerifyEmail
     public function sellerProfile(): HasOne
     {
         return $this->hasOne(SellerProfile::class);
+    }
+
+    public function isPubliclyVisibleSeller(): bool
+    {
+        if ($this->role !== Role::SELLER) {
+            return false;
+        }
+
+        if ($this->sellerProfile?->selling_paused_at !== null) {
+            return false;
+        }
+
+        if ($this->sellerProfile?->shop_status === 'CLOSED') {
+            return false;
+        }
+
+        if (! $this->requires_verification_for_publication) {
+            return true;
+        }
+
+        $profile = $this->sellerProfile;
+
+        return $profile?->verification_status === 'VERIFIED' && (bool) $profile->is_verified;
+    }
+
+    public function scopePubliclyVisible(Builder $query): Builder
+    {
+        return $query->where('role', Role::SELLER->value)
+            ->whereDoesntHave('sellerProfile', fn (Builder $profile) => $profile->where(
+                fn (Builder $visibility) => $visibility->whereNotNull('selling_paused_at')->orWhere('shop_status', 'CLOSED'),
+            ))
+            ->where(function (Builder $visibility): void {
+                $visibility->where('requires_verification_for_publication', false)
+                    ->orWhereHas('sellerProfile', fn (Builder $profile) => $profile
+                        ->where('verification_status', 'VERIFIED')
+                        ->where('is_verified', true));
+            });
+    }
+
+    public function canAcceptOrders(): bool
+    {
+        if (! $this->isPubliclyVisibleSeller()) {
+            return false;
+        }
+
+        $profile = $this->sellerProfile;
+
+        if ($profile && $profile->shop_status !== 'OPEN') {
+            return false;
+        }
+
+        if (! $profile?->away_until) {
+            return true;
+        }
+
+        return $profile->away_until->lessThanOrEqualTo(now('Asia/Manila'));
     }
 
     public function riderProfile(): HasOne
@@ -130,14 +196,21 @@ class User extends Authenticatable implements CanResetPassword, MustVerifyEmail
             'account_preferences' => 'array',
             'password' => 'hashed',
             'role' => Role::class,
+            'requires_verification_for_publication' => 'boolean',
+            'feature_introductions_enabled' => 'boolean',
         ];
     }
 
-    public function accountPreferenceEnabled(string $preference): bool
+    public function featureIntroductions(): HasMany
+    {
+        return $this->hasMany(UserFeatureIntroduction::class);
+    }
+
+    public function accountPreferenceEnabled(string $preference, bool $default = true): bool
     {
         $preferences = $this->account_preferences ?? [];
 
-        return (bool) ($preferences[$preference] ?? true);
+        return (bool) ($preferences[$preference] ?? $default);
     }
 
     public function hasVerifiedContactMethod(): bool

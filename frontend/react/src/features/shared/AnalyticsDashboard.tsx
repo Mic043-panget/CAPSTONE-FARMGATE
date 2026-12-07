@@ -32,7 +32,11 @@ type Analytics = {
     unavailable: Record<string, string>;
 };
 
-type AnalyticsDashboardProps = { role: Extract<UserRole, 'SELLER' | 'ADMIN'>; preparedBy?: string; onOpenOrder?: (orderId: number) => void };
+type AnalyticsDashboardProps = {
+    role: Extract<UserRole, 'SELLER' | 'ADMIN'>;
+    preparedBy?: string;
+    onOpenOrder?: (orderId: number) => void;
+};
 type ChartData = { label: string; value: number; formatted?: string }[];
 type ChartKind = 'bar' | 'donut';
 type AnalyticsChart = { title: string; kind: ChartKind; values: ChartData; currencyValues?: boolean; unitLabel?: string; emptyMessage?: string; limit?: number };
@@ -119,6 +123,24 @@ function dateRange(days: number): { from: string; to: string } {
     const from = new Date();
     from.setDate(to.getDate() - days + 1);
     return { from: localDate(from), to: localDate(to) };
+}
+
+function manilaDate(date: Date): string {
+    const parts = new Intl.DateTimeFormat('en-PH', {
+        timeZone: 'Asia/Manila',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).formatToParts(date);
+    const part = (type: 'year' | 'month' | 'day') => parts.find((item) => item.type === type)?.value ?? '';
+    return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function manilaDateRange(days: number): { from: string; to: string } {
+    const to = manilaDate(new Date());
+    const from = new Date(`${to}T00:00:00+08:00`);
+    from.setUTCDate(from.getUTCDate() - days + 1);
+    return { from: manilaDate(from), to };
 }
 
 const currency = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 2 });
@@ -355,7 +377,9 @@ function PrintTrend({ values, metric }: { values: Analytics['series']; metric: T
 }
 
 export function AnalyticsDashboard({ role, preparedBy = '', onOpenOrder }: AnalyticsDashboardProps) {
-    const [range, setRange] = React.useState(() => dateRange(30));
+    const [range, setRange] = React.useState(() => role === 'SELLER'
+        ? manilaDateRange(30)
+        : dateRange(30));
     const [preset, setPreset] = React.useState('30');
     const [categoryId, setCategoryId] = React.useState('');
     const [listingId, setListingId] = React.useState('');
@@ -445,11 +469,11 @@ export function AnalyticsDashboard({ role, preparedBy = '', onOpenOrder }: Analy
     function setPresetRange(value: string) {
         setPreset(value);
         if (value === 'custom') return;
-        setRange(dateRange(Number(value)));
+        setRange(role === 'SELLER' ? manilaDateRange(Number(value)) : dateRange(Number(value)));
     }
 
     function clearAnalyticsFilters() {
-        setRange(dateRange(30));
+        setRange(role === 'SELLER' ? manilaDateRange(30) : dateRange(30));
         setPreset('30');
         setCategoryId('');
         setListingId('');

@@ -135,6 +135,9 @@ class SellerRegistrationPhoneVerificationTest extends TestCase
             'password_confirmation' => 'password123',
             'phone_number' => '09171234568',
             'role' => Role::SELLER->value,
+            'municipality_code' => '1705201000',
+            'barangay_code' => '1705201001',
+            'terms_accepted' => true,
         ], $overrides);
     }
 }

@@ -10,6 +10,7 @@ import { NavigationBadge } from '../../shared/components/NavigationBadge';
 import { TabNav } from '../../shared/components/TabNav';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
 import { RiderAccountSettings } from './RiderAccountSettings';
+import type { SwitchableRole } from '../shared/AccountSwitcher';
 import { DeliveryProofSummary } from '../shared/DeliveryProofSummary';
 import type { NearbyOrder } from './NearbyOrdersMap';
 import { confirmAction } from '../../lib/alerts';
@@ -26,6 +27,9 @@ import { WorkspaceSidebarIcon } from '../shared/WorkspaceSidebarIcon';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
 import { compressDeliveryProofImage } from '../../shared/imageCompression';
+import { FarmgateLegalInformation, FarmgatePageBottomLegal, type FarmgateLegalPage } from '../shared/FarmgateLegalInformation';
+import { FeatureIntroductionButton, FeatureIntroductionHost } from '../../shared/components/FeatureIntroduction';
+import type { FeatureIntroductionKey } from '../../shared/featureIntroductions';
 
 const NearbyOrdersMap = React.lazy(() => import('./NearbyOrdersMap').then((module) => ({ default: module.NearbyOrdersMap })));
 
@@ -241,7 +245,7 @@ type RiderCodCollection = {
 };
 type RiderCodReceivingMethod = {
     id: number;
-    method_type: 'BANK_TRANSFER' | 'BANK_QR' | 'PAYMONGO_QR' | string;
+    method_type: string;
     label: string;
     instructions: string | null;
     bank_name: string | null;
@@ -321,7 +325,7 @@ function RiderRemittancePanel({ onSubmitted }: { onSubmitted: () => void }) {
     const selectedMethod = methods.find((method) => String(method.id) === methodChoice);
     const methodType = selectedMethod?.method_type ?? 'CASH_HANDOVER';
     const isCashHandover = methodType === 'CASH_HANDOVER';
-    const isElectronic = methodType === 'BANK_TRANSFER' || methodType === 'BANK_QR' || methodType === 'PAYMONGO_QR';
+    const isElectronic = methodType === 'BANK_TRANSFER' || methodType === 'BANK_QR';
     const totalCents = collections.reduce((sum, item) => sum + item.collected_amount_cents, 0);
 
     async function refreshCollections() {
@@ -346,7 +350,7 @@ function RiderRemittancePanel({ onSubmitted }: { onSubmitted: () => void }) {
                 api.get<{ remittances: RiderCodRemittance[] }>('/api/riders/cod/remittances'),
             ]);
             const activeMethods = methodsResponse.data.methods.filter((method) =>
-                method.method_type === 'BANK_TRANSFER' || method.method_type === 'BANK_QR' || method.method_type === 'PAYMONGO_QR' || method.method_type === 'CASH_HANDOVER');
+                method.method_type === 'BANK_TRANSFER' || method.method_type === 'BANK_QR' || method.method_type === 'CASH_HANDOVER');
             setMethods(activeMethods);
             setRemittances(remittancesResponse.data.remittances);
             setMethodChoice((current) => current === 'CASH_HANDOVER' || activeMethods.some((method) => String(method.id) === current)
@@ -614,6 +618,15 @@ function RiderDeliveryTracking({ delivery }: { delivery: RiderDelivery }) {
             sellerLongitude={delivery.pickup_longitude}
             buyerLatitude={delivery.order.shipping_address?.latitude ?? null}
             buyerLongitude={delivery.order.shipping_address?.longitude ?? null}
+            sellerAddress={delivery.pickup_address}
+            buyerAddress={[
+                delivery.order.shipping_address?.street_address,
+                delivery.order.shipping_address?.address_line2,
+                delivery.order.shipping_address?.barangay,
+                delivery.order.shipping_address?.city_municipality,
+                delivery.order.shipping_address?.province,
+            ].filter(Boolean).join(', ') || null}
+            deliveryMethod={delivery.order.delivery_method}
         />}
     </details>;
 }
@@ -837,11 +850,13 @@ function DeliveryVerification({ delivery, onVerified, onError, autoExpand = fals
     </div>;
 }
 
-function RiderDashboardContent({ user, onUserUpdated, onError, onLogout }: {
+function RiderDashboardContent({ user, onUserUpdated, onError, onLogout, onSwitchAccount, legalPage }: {
     user: User;
     onUserUpdated: (user: User) => void;
     onError: (message: string) => void;
     onLogout: () => void;
+    onSwitchAccount: (role: SwitchableRole) => Promise<void>;
+    legalPage?: FarmgateLegalPage | null;
 }) {
     const [page, setPage] = React.useState<RiderPage>(() => window.location.hash === '#notifications' ? 'notifications' : 'dashboard');
     const [mobileNavOpen, setMobileNavOpen] = useWorkspaceMobileMenu();
@@ -1303,7 +1318,24 @@ function RiderDashboardContent({ user, onUserUpdated, onError, onLogout }: {
     }
 
     const isChat = page === 'chats';
-    const pageTitle = navigation.find((item) => item.id === page)?.label ?? 'Dashboard';
+    const pageTitle = legalPage ? 'Help & Legal' : navigation.find((item) => item.id === page)?.label ?? 'Dashboard';
+    const activeFeatureKey: FeatureIntroductionKey | null = legalPage ? null : page === 'deliveries'
+        ? ({
+            nearby: 'rider.nearby-orders',
+            assigned: 'rider.deliveries',
+            scanner: 'rider.scanner',
+            history: 'rider.delivery-history',
+        } satisfies Record<RiderDeliveryTab, FeatureIntroductionKey>)[deliveryTab]
+        : ({
+            dashboard: 'rider.dashboard',
+            earnings: 'rider.earnings',
+            deliveries: 'rider.deliveries',
+            events: 'rider.events',
+            chats: 'rider.chats',
+            reports: 'rider.reports',
+            notifications: 'rider.notifications',
+            account: 'rider.account',
+        } satisfies Record<RiderPage, FeatureIntroductionKey>)[page];
     const selectedScannerDelivery = scannerDeliveries.find((delivery) => delivery.id === selectedScannerDeliveryId) ?? null;
     const badgeCount = (id: RiderPage) => id === 'notifications' ? navigationCounts.notifications : id === 'chats' ? navigationCounts.chats : 0;
     const statusTotal = Object.values(statusCounts).reduce((total, count) => total + count, 0);
@@ -1336,7 +1368,14 @@ function RiderDashboardContent({ user, onUserUpdated, onError, onLogout }: {
             </div>
         </aside>
         <section className="admin-content seller-content">
-            <header className="admin-header workspace-banner-header"><div><p className="eyebrow">FARMGATE rider workspace</p><h1>{pageTitle}</h1><p>{page === 'earnings' ? 'Track your payouts and earning history.' : 'Manage your assigned deliveries and keep customers updated.'}</p></div><WorkspaceBannerArtwork /><div className="role-header-context"><WorkspaceNotificationsButton count={navigationCounts.notifications} active={page === 'notifications'} onClick={() => setPage('notifications')} /><WorkspaceAccountControl role="rider" userName={user.name} profilePhotoUrl={user.profile_photo_url} onOpenAccount={() => setPage('account')} /></div></header>
+            <header className="admin-header workspace-banner-header"><div><p className="eyebrow">FARMGATE rider workspace</p><h1>{pageTitle}<FeatureIntroductionButton featureKey={activeFeatureKey} role="RIDER" /></h1><p>{legalPage ? 'Farmgate contact and legal information.' : page === 'earnings' ? 'Track your payouts and earning history.' : 'Manage your assigned deliveries and keep customers updated.'}</p></div><WorkspaceBannerArtwork /><div className="role-header-context"><WorkspaceNotificationsButton count={navigationCounts.notifications} active={page === 'notifications'} onClick={() => setPage('notifications')} /><WorkspaceAccountControl role="rider" userName={user.name} profilePhotoUrl={user.profile_photo_url} onOpenAccount={() => setPage('account')} onSwitchAccount={onSwitchAccount} /></div></header>
+            {user.id !== undefined && <FeatureIntroductionHost
+                userId={user.id}
+                role="RIDER"
+                activeFeatureKey={activeFeatureKey}
+                suppressAutomatic={legalPage !== null || (page === 'deliveries' && deliveryTab !== 'nearby')}
+            />}
+            {legalPage ? <FarmgateLegalInformation page={legalPage} /> : <>
             {notice && <p className="rider-offer-notice" role="status">{notice}</p>}
             {page === 'dashboard' && <section className="role-dashboard rider-dashboard" aria-busy={summaryLoading}>
                 <div className="rider-dashboard-heading">
@@ -1660,6 +1699,8 @@ function RiderDashboardContent({ user, onUserUpdated, onError, onLogout }: {
                 }}
             />}
             {isChat && <span className="sr-only" aria-live="polite">Rider chats workspace</span>}
+            </>}
+            <FarmgatePageBottomLegal />
         </section>
         <RoleMobileBottomNavigation
             items={riderMobileDestinations}

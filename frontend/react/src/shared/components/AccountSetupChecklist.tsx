@@ -31,6 +31,8 @@ export function AccountSetupProgress({ id, hidden = false, onClose, title, group
     onReviewTutorial: () => void;
 }) {
     const [expanded, setExpanded] = React.useState(false);
+    const steps = groups.flatMap((group) => group.steps);
+    const completed = steps.filter((step) => step.status === 'Complete').length;
     const closeButton = onClose && <button type="button" className="account-setup-progress-close" aria-label="Close setup progress" title="Close setup progress" onClick={onClose}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
     </button>;
@@ -43,8 +45,6 @@ export function AccountSetupProgress({ id, hidden = false, onClose, title, group
         <button type="button" className="seller-text-action" onClick={onRetry}>Retry</button>
     </aside>;
 
-    const steps = groups.flatMap((group) => group.steps);
-    const completed = steps.filter((step) => step.status === 'Complete').length;
     const nextStep = steps.find((step) => step.status === 'In progress')
         ?? steps.find((step) => step.status === 'Not started')
         ?? steps.find((step) => step.status === 'Waiting for review');

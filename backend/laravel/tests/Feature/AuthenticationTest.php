@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\Role;
+use App\Models\PushSubscription;
 use App\Models\User;
 use App\Notifications\PasswordResetNotification;
 use App\Services\SystemSettingsService;
@@ -46,7 +47,7 @@ class AuthenticationTest extends TestCase
             ->assertJsonPath('user.name', 'Maria Santos');
     }
 
-    public function test_seller_registration_creates_a_seller_profile(): void
+    public function test_seller_registration_requires_address_and_terms_before_phone_verification(): void
     {
         $this->postJson('/api/auth/register', [
             'name' => 'Juan Cruz',
@@ -55,10 +56,58 @@ class AuthenticationTest extends TestCase
             'password_confirmation' => 'password123',
             'phone_number' => '+639171234568',
             'role' => Role::SELLER->value,
-        ])->assertUnprocessable()->assertJsonValidationErrors('phone_verification_token');
+        ])->assertUnprocessable()->assertJsonValidationErrors([
+            'municipality_code',
+            'barangay_code',
+            'terms_accepted',
+        ]);
 
         $this->assertDatabaseMissing('users', ['email' => 'juan@example.com']);
         $this->assertDatabaseMissing('seller_profiles', ['user_id' => User::where('email', 'juan@example.com')->value('id')]);
+    }
+
+    public function test_seller_registration_accepts_an_optional_phone_and_records_terms(): void
+    {
+        $response = $this->postJson('/api/auth/register', [
+            'name' => 'Juan Cruz',
+            'email' => 'juan@example.com',
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+            'role' => Role::SELLER->value,
+            'municipality_code' => '1705201000',
+            'barangay_code' => '1705201001',
+            'terms_accepted' => true,
+        ]);
+
+        $response->assertCreated()->assertJsonPath('user.role', Role::SELLER->value);
+        $user = User::query()->where('email', 'juan@example.com')->firstOrFail();
+        $this->assertTrue($user->requires_verification_for_publication);
+        $this->assertFalse($user->isPubliclyVisibleSeller());
+        $this->getJson("/api/sellers/{$user->id}/shop")->assertNotFound();
+        $this->assertNull($user->phone_number);
+        $this->assertSame('Alag, Baco, Oriental Mindoro', $user->sellerProfile->address);
+        $this->assertSame('Alag', $user->sellerProfile->pickup_barangay);
+        $this->assertDatabaseHas('audit_logs', [
+            'user_id' => $user->id,
+            'action' => 'seller.terms.accepted',
+        ]);
+        $this->assertTrue(Hash::check('password123', $user->password));
+    }
+
+    public function test_seller_registration_rejects_a_barangay_from_another_municipality(): void
+    {
+        $this->postJson('/api/auth/register', [
+            'name' => 'Juan Cruz',
+            'email' => 'juan@example.com',
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+            'role' => Role::SELLER->value,
+            'municipality_code' => '1705201000',
+            'barangay_code' => '1705202001',
+            'terms_accepted' => true,
+        ])->assertUnprocessable()->assertJsonValidationErrors('barangay_code');
+
+        $this->assertDatabaseMissing('users', ['email' => 'juan@example.com']);
     }
 
     public function test_admin_and_rider_cannot_self_register(): void
@@ -316,7 +365,7 @@ class AuthenticationTest extends TestCase
             ->count());
     }
 
-    public function test_verified_google_callback_links_an_existing_account_without_changing_its_role(): void
+    public function test_verified_google_callback_does_not_link_an_existing_account_by_email_alone(): void
     {
         config([
             'services.google.client_id' => 'test-client-id',
@@ -335,12 +384,177 @@ class AuthenticationTest extends TestCase
         $provider->shouldReceive('user')->once()->andReturn($googleUser);
         Socialite::shouldReceive('driver')->once()->with('google')->andReturn($provider);
 
-        $this->get('http://example.test/api/auth/google/callback')->assertRedirect('http://127.0.0.1:5173/?oauth=success#marketplace');
+        $this->get('http://example.test/api/auth/google/callback')->assertRedirect('http://127.0.0.1:5173/?oauth=account-conflict#marketplace');
 
-        $this->assertSame('google-seller-456', $seller->fresh()->google_id);
+        $this->assertNull($seller->fresh()->google_id);
         $this->assertSame(Role::SELLER, $seller->fresh()->role);
-        $this->assertNotNull($seller->fresh()->email_verified_at);
+        $this->assertGuest();
+    }
+
+    public function test_new_google_seller_must_complete_the_same_required_registration_details(): void
+    {
+        config([
+            'services.google.client_id' => 'test-client-id',
+            'services.google.client_secret' => 'test-client-secret',
+            'services.frontend_url' => 'http://127.0.0.1:5173',
+            'app.url' => 'http://127.0.0.1:8000',
+        ]);
+        $googleUser = GoogleUser::fake([
+            'id' => 'google-seller-new',
+            'name' => 'Google Seller',
+            'email' => 'google-seller@example.com',
+            'email_verified' => true,
+        ]);
+        $provider = \Mockery::mock(Provider::class);
+        $provider->shouldReceive('user')->once()->andReturn($googleUser);
+        Socialite::shouldReceive('driver')->once()->with('google')->andReturn($provider);
+
+        $this->withSession(['google_auth_requested_role' => Role::SELLER->value])
+            ->get('http://example.test/api/auth/google/callback')
+            ->assertRedirect('http://127.0.0.1:5173/?oauth=seller-completion&complete_seller_account=1&login_role=seller#marketplace');
+
+        $this->assertDatabaseMissing('users', ['email' => 'google-seller@example.com']);
+        $this->getJson('/api/auth/seller/google-completion')
+            ->assertOk()
+            ->assertJsonPath('email', 'google-seller@example.com')
+            ->assertJsonPath('name', 'Google Seller');
+
+        $this->postJson('/api/auth/seller/google-completion', [
+            'name' => 'Google Seller Updated',
+            'municipality_code' => '1705201000',
+            'barangay_code' => '1705201001',
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+            'terms_accepted' => true,
+        ])->assertCreated()->assertJsonPath('user.role', Role::SELLER->value);
+
+        $seller = User::query()->where('email', 'google-seller@example.com')->firstOrFail();
+        $this->assertSame('google-seller-new', $seller->google_id);
+        $this->assertSame(Role::SELLER, $seller->role);
+        $this->assertTrue($seller->requires_verification_for_publication);
+        $this->assertFalse($seller->isPubliclyVisibleSeller());
+        $this->getJson("/api/sellers/{$seller->id}/shop")->assertNotFound();
+        $this->assertSame('Alag, Baco, Oriental Mindoro', $seller->sellerProfile->address);
+        $this->assertTrue(Hash::check('password123', $seller->password));
+        $this->assertNotNull($seller->password_set_at);
         $this->assertAuthenticatedAs($seller);
+        $this->assertDatabaseHas('audit_logs', [
+            'user_id' => $seller->id,
+            'action' => 'seller.terms.accepted',
+        ]);
+    }
+
+    public function test_linked_google_seller_can_sign_in_to_seller_workspace(): void
+    {
+        config([
+            'services.google.client_id' => 'test-client-id',
+            'services.google.client_secret' => 'test-client-secret',
+            'services.frontend_url' => 'http://127.0.0.1:5173',
+            'app.url' => 'http://127.0.0.1:8000',
+        ]);
+        $seller = User::factory()->create([
+            'email' => 'linked-seller@example.com',
+            'google_id' => 'google-seller-linked',
+            'password_set_at' => now(),
+            'role' => Role::SELLER,
+        ]);
+        $seller->sellerProfile()->create([
+            'pickup_province' => 'Oriental Mindoro',
+            'pickup_city_municipality' => 'Baco',
+            'pickup_barangay' => 'Alag',
+        ]);
+        $googleUser = GoogleUser::fake([
+            'id' => 'google-seller-linked',
+            'name' => $seller->name,
+            'email' => $seller->email,
+            'email_verified' => true,
+        ]);
+        $provider = \Mockery::mock(Provider::class);
+        $provider->shouldReceive('user')->once()->andReturn($googleUser);
+        Socialite::shouldReceive('driver')->once()->with('google')->andReturn($provider);
+
+        $this->withSession(['google_auth_requested_role' => Role::SELLER->value])
+            ->get('http://example.test/api/auth/google/callback')
+            ->assertRedirect('http://127.0.0.1:5173/?oauth=success&login_role=seller#marketplace');
+
+        $this->assertAuthenticatedAs($seller);
+        $this->assertSame(Role::SELLER, $seller->fresh()->role);
+    }
+
+    public function test_existing_incomplete_google_seller_keeps_its_password_during_completion(): void
+    {
+        config([
+            'services.google.client_id' => 'test-client-id',
+            'services.google.client_secret' => 'test-client-secret',
+            'services.frontend_url' => 'http://127.0.0.1:5173',
+            'app.url' => 'http://127.0.0.1:8000',
+        ]);
+        $seller = User::factory()->create([
+            'email' => 'incomplete-seller@example.com',
+            'google_id' => 'google-incomplete-seller',
+            'password' => 'existing-hashed-password',
+            'password_set_at' => null,
+            'role' => Role::SELLER,
+        ]);
+        $originalPasswordHash = $seller->password;
+        $googleUser = GoogleUser::fake([
+            'id' => 'google-incomplete-seller',
+            'name' => $seller->name,
+            'email' => $seller->email,
+            'email_verified' => true,
+        ]);
+        $provider = \Mockery::mock(Provider::class);
+        $provider->shouldReceive('user')->once()->andReturn($googleUser);
+        Socialite::shouldReceive('driver')->once()->with('google')->andReturn($provider);
+
+        $this->withSession(['google_auth_requested_role' => Role::SELLER->value])
+            ->get('http://example.test/api/auth/google/callback')
+            ->assertRedirect('http://127.0.0.1:5173/?oauth=seller-completion&complete_seller_account=1&login_role=seller#marketplace');
+        $this->getJson('/api/auth/seller/google-completion')
+            ->assertOk()
+            ->assertJsonPath('password_required', false);
+
+        $this->postJson('/api/auth/seller/google-completion', [
+            'name' => $seller->name,
+            'municipality_code' => '1705201000',
+            'barangay_code' => '1705201001',
+            'terms_accepted' => true,
+        ])->assertOk();
+
+        $this->assertSame($originalPasswordHash, $seller->fresh()->password);
+        $this->assertNull($seller->fresh()->password_set_at);
+        $this->assertAuthenticatedAs($seller);
+    }
+
+    public function test_google_account_cannot_enter_a_workspace_other_than_its_role(): void
+    {
+        config([
+            'services.google.client_id' => 'test-client-id',
+            'services.google.client_secret' => 'test-client-secret',
+            'services.frontend_url' => 'http://127.0.0.1:5173',
+            'app.url' => 'http://127.0.0.1:8000',
+        ]);
+        $buyer = User::factory()->create([
+            'email' => 'linked-buyer@example.com',
+            'google_id' => 'google-buyer-linked',
+            'role' => Role::BUYER,
+        ]);
+        $googleUser = GoogleUser::fake([
+            'id' => 'google-buyer-linked',
+            'name' => $buyer->name,
+            'email' => $buyer->email,
+            'email_verified' => true,
+        ]);
+        $provider = \Mockery::mock(Provider::class);
+        $provider->shouldReceive('user')->once()->andReturn($googleUser);
+        Socialite::shouldReceive('driver')->once()->with('google')->andReturn($provider);
+
+        $this->withSession(['google_auth_requested_role' => Role::SELLER->value])
+            ->get('http://example.test/api/auth/google/callback')
+            ->assertRedirect('http://127.0.0.1:5173/?oauth=role-mismatch&login_role=seller#marketplace');
+
+        $this->assertGuest();
+        $this->assertSame(Role::BUYER, $buyer->fresh()->role);
     }
 
     public function test_unverified_google_email_cannot_create_an_account(): void
@@ -386,6 +600,127 @@ class AuthenticationTest extends TestCase
 
         $this->assertDatabaseHas('login_history', ['was_successful' => true, 'user_id' => $user->id]);
         $this->assertDatabaseHas('login_history', ['was_successful' => false, 'attempted_identifier' => 'buyer@example.com']);
+    }
+
+    public function test_login_workspace_is_checked_against_the_authenticated_account_role(): void
+    {
+        $buyer = User::factory()->create([
+            'email' => 'buyer@example.com',
+            'password' => 'password123',
+            'role' => Role::BUYER,
+        ]);
+
+        $this->postJson('/api/auth/login', [
+            'email' => $buyer->email,
+            'password' => 'password123',
+            'workspace' => Role::SELLER->value,
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'This account does not have access to the selected workspace. Sign in with an account for that role.');
+
+        $this->assertGuest();
+        $this->assertDatabaseHas('users', ['id' => $buyer->id, 'role' => Role::BUYER->value]);
+
+        $this->postJson('/api/auth/login', [
+            'email' => $buyer->email,
+            'password' => 'password123',
+            'workspace' => Role::BUYER->value,
+        ])->assertOk()->assertJsonPath('user.role', Role::BUYER->value);
+    }
+
+    public function test_pending_seller_and_rider_accounts_can_sign_in_to_their_own_review_workflows(): void
+    {
+        foreach ([Role::SELLER, Role::RIDER] as $role) {
+            $user = User::factory()->create([
+                'email' => strtolower($role->value).'@example.com',
+                'password' => 'password123',
+                'role' => $role,
+            ]);
+
+            $this->postJson('/api/auth/login', [
+                'email' => $user->email,
+                'password' => 'password123',
+                'workspace' => $role->value,
+            ])->assertOk()->assertJsonPath('user.role', $role->value);
+
+            $this->postJson('/api/auth/logout')->assertOk();
+        }
+    }
+
+    public function test_admin_login_remains_available_from_the_public_login_form(): void
+    {
+        $admin = User::factory()->create([
+            'email' => 'admin@example.com',
+            'password' => 'password123',
+            'role' => Role::ADMIN,
+        ]);
+
+        $this->postJson('/api/auth/login', [
+            'email' => $admin->email,
+            'password' => 'password123',
+            'workspace' => Role::BUYER->value,
+        ])->assertOk()->assertJsonPath('user.role', Role::ADMIN->value);
+    }
+
+    public function test_login_obeys_configured_contact_verification_requirements(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'unverified@example.com',
+            'password' => 'password123',
+            'role' => Role::BUYER,
+            'email_verified_at' => null,
+        ]);
+        app(SystemSettingsService::class)->update([
+            'email_verification_required' => true,
+        ], $user->id, 'Authentication test');
+        $this->assertTrue(app(SystemSettingsService::class)->getBoolean('email_verification_required'));
+
+        $this->postJson('/api/auth/login', [
+            'email' => $user->email,
+            'password' => 'password123',
+            'workspace' => Role::BUYER->value,
+        ])->assertForbidden()->assertJsonPath('message', 'Verify your email address before signing in.');
+
+        $this->assertGuest();
+    }
+
+    public function test_switch_account_cleanup_removes_push_subscriptions_only_for_the_current_user(): void
+    {
+        $buyer = User::factory()->create(['role' => Role::BUYER]);
+        $otherUser = User::factory()->create(['role' => Role::SELLER]);
+        $subscription = PushSubscription::create([
+            'user_id' => $buyer->id,
+            'endpoint_hash' => hash('sha256', 'buyer-device'),
+            'provider' => 'fcm',
+            'subscription' => ['token' => 'buyer-device'],
+        ]);
+        $otherSubscription = PushSubscription::create([
+            'user_id' => $otherUser->id,
+            'endpoint_hash' => hash('sha256', 'seller-device'),
+            'provider' => 'fcm',
+            'subscription' => ['token' => 'seller-device'],
+        ]);
+
+        $this->actingAs($buyer)->deleteJson('/api/notifications/push-subscriptions', ['all' => true])
+            ->assertOk();
+
+        $this->assertDatabaseMissing('push_subscriptions', ['id' => $subscription->id]);
+        $this->assertDatabaseHas('push_subscriptions', ['id' => $otherSubscription->id]);
+    }
+
+    public function test_login_honors_the_remember_me_option(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'remember@example.com',
+            'password' => 'password123',
+        ]);
+
+        $this->postJson('/api/auth/login', [
+            'email' => 'remember@example.com',
+            'password' => 'password123',
+            'remember' => true,
+        ])->assertOk();
+
+        $this->assertNotNull($user->fresh()->getRememberToken());
     }
 
     public function test_login_respects_maximum_attempts_and_account_lockout_window(): void
@@ -500,4 +835,5 @@ class AuthenticationTest extends TestCase
 
         $this->assertTrue(password_verify('password', $user->fresh()->password));
     }
+
 }

@@ -105,6 +105,16 @@ class LivestockListing extends Model
             ->selectSub((clone $publishedReviews)->selectRaw('AVG(reviews.rating)'), 'rating_average');
     }
 
+    public function scopePubliclyVisible(Builder $query): Builder
+    {
+        return $query->whereHas('seller', fn (Builder $seller) => $seller->publiclyVisible());
+    }
+
+    public function isPubliclyVisible(): bool
+    {
+        return $this->seller?->isPubliclyVisibleSeller() ?? false;
+    }
+
     public function normalizeMarketplaceMetrics(): void
     {
         $this->setAttribute('completed_orders_count', (int) $this->completed_orders_count);

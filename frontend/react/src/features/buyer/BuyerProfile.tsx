@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button, ViewDetailsAction } from '../../shared/components/Button';
-import api from '../../lib/api';
+import api, { initializeCsrf } from '../../lib/api';
 import type { User } from '../../shared/types';
 import { confirmAction, showError, showSuccess } from '../../lib/alerts';
 import { BuyerAddresses } from './BuyerAddresses';
@@ -8,6 +8,8 @@ import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { Pagination } from '../../shared/components/Pagination';
 import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
 import { NotificationDeviceSettings } from './NotificationDeviceSettings';
+import { FarmgateHelpLegal } from '../shared/FarmgateLegalInformation';
+import { AccountSwitcher, type SwitchableRole } from '../shared/AccountSwitcher';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
 import { compressProfileImage } from '../../shared/imageCompression';
@@ -15,6 +17,7 @@ import { PrivateMediaList } from '../shared/PrivateMediaList';
 import { ValidatedField } from '../../shared/components/ValidatedField';
 import { useFormValidation } from '../../shared/hooks/useFormValidation';
 import { maximumLength, minimumLength, normalizePhilippineMobileNumber, philippineMobileNumber, required } from '../../shared/validation';
+import { FeatureGuidesSettings, FeatureIntroductionButton } from '../../shared/components/FeatureIntroduction';
 
 type ProfileSection = 'profile' | 'addresses' | 'password' | 'settings' | 'orders' | 'reviews';
 
@@ -65,7 +68,7 @@ type BuyerOrder = {
 };
 
 type OrderFilter = string;
-type AccountPreference = 'order_notifications' | 'chat_notifications' | 'event_notifications' | 'allow_direct_messages';
+type AccountPreference = 'order_notifications' | 'chat_notifications' | 'event_notifications' | 'shop_announcement_notifications' | 'allow_direct_messages';
 
 const baseOrderFilters: { id: OrderFilter; label: string }[] = [
     { id: 'ALL', label: 'All' },
@@ -212,7 +215,7 @@ function orderMatchesFilter(order: BuyerOrder, filter: OrderFilter): boolean {
     }
 }
 
-export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, onOpenOrder, initialSection = 'profile' }: { user: User; onUserUpdated: (user: User) => void; onLogout: () => void; onNavigateHome: () => void; onOpenOrder: (orderId: number) => void; initialSection?: 'profile' | 'addresses' | 'settings' | 'notification-settings' }) {
+export function BuyerProfile({ user, onUserUpdated, onLogout, onSwitchAccount, onNavigateHome, onOpenOrder, initialSection = 'profile' }: { user: User; onUserUpdated: (user: User) => void; onLogout: () => void; onSwitchAccount: (role: SwitchableRole) => Promise<void>; onNavigateHome: () => void; onOpenOrder: (orderId: number) => void; initialSection?: 'profile' | 'addresses' | 'settings' | 'notification-settings' | 'orders' }) {
     const [section, setSection] = React.useState<ProfileSection>(initialSection === 'notification-settings' ? 'settings' : initialSection);
     const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
     const mobileMenuButtonRef = React.useRef<HTMLButtonElement | null>(null);
@@ -251,11 +254,15 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
         order_notifications: true,
         chat_notifications: true,
         event_notifications: true,
+        shop_announcement_notifications: false,
         allow_direct_messages: true,
     });
     const [photoCandidate, setPhotoCandidate] = React.useState<File | null>(null);
     const [message, setMessage] = React.useState('');
     const [error, setError] = React.useState('');
+    const [referralCode, setReferralCode] = React.useState('');
+    const [referralClaimBusy, setReferralClaimBusy] = React.useState(false);
+    const [referralMessage, setReferralMessage] = React.useState('');
     const profileValidation = useFormValidation(
         { name, username },
         {
@@ -438,6 +445,23 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
         }
     }
 
+    async function claimReferral(event: React.FormEvent) {
+        event.preventDefault();
+        setReferralClaimBusy(true);
+        setReferralMessage('');
+        try {
+            await initializeCsrf();
+            await api.post('/api/seller/referrals/claim', { code: referralCode });
+            setReferralCode('');
+            setReferralMessage('Referral code recorded. Farmgate rewards remain disabled until an approved rewards policy is published.');
+        } catch (requestError: any) {
+            const claimError = requestError.userMessage ?? requestError.response?.data?.message ?? 'Referral code could not be claimed.';
+            setReferralMessage(claimError);
+        } finally {
+            setReferralClaimBusy(false);
+        }
+    }
+
     async function refreshEmailVerification() {
         setAccountSettingsLoading(true);
         setError('');
@@ -559,18 +583,6 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
         profileValidation.resetValidation();
         setEditing(false);
         window.requestAnimationFrame(() => editProfileButtonRef.current?.focus());
-    }
-
-    async function confirmLogout() {
-        const confirmed = await confirmAction({
-            title: 'Log out?',
-            text: 'Are you sure you want to log out of Farmgate?',
-            confirmText: 'Log out',
-            danger: true,
-        });
-        if (!confirmed) return;
-        closeMobileMenu();
-        onLogout();
     }
 
     async function savePassword(event: React.FormEvent<HTMLFormElement>) {
@@ -777,14 +789,15 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
                     <path d="M65 65Q33 25 3 29Q12 59 65 65Z" fill="#dce9d5" />
                 </svg>
             </div>
-            <button className="buyer-profile-logout" type="button" onClick={() => void confirmLogout()}>
+            <AccountSwitcher currentRole="BUYER" onSwitchAccount={onSwitchAccount} />
+            <button className="buyer-profile-logout" type="button" onClick={onLogout}>
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M10 4H5v16h5" /><path d="M9 12h12m-4-4 4 4-4 4" /></svg>
                 <span>Log out</span>
             </button>
         </aside>
 
         <section className="buyer-profile-main" aria-labelledby="buyer-profile-title">
-                <header className="buyer-profile-heading"><h1 id="buyer-profile-title">{section === 'profile' ? 'My Profile' : selectedLabel}</h1><div className="buyer-profile-heading-actions">{section === 'profile' && <button ref={editProfileButtonRef} type="button" className="buyer-profile-edit" onClick={() => setEditing(true)}>Edit profile</button>}<button ref={mobileMenuButtonRef} type="button" className="buyer-profile-menu-toggle" aria-label="Open account menu" aria-expanded={mobileMenuOpen} aria-controls="buyer-profile-sidebar" onClick={() => setMobileMenuOpen(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span>Menu</span></button></div></header>
+                <header className="buyer-profile-heading"><h1 id="buyer-profile-title">{section === 'profile' ? 'My Profile' : selectedLabel}<FeatureIntroductionButton featureKey="buyer.account" role="BUYER" /></h1><div className="buyer-profile-heading-actions">{section === 'profile' && <button ref={editProfileButtonRef} type="button" className="buyer-profile-edit" onClick={() => setEditing(true)}>Edit profile</button>}<button ref={mobileMenuButtonRef} type="button" className="buyer-profile-menu-toggle" aria-label="Open account menu" aria-expanded={mobileMenuOpen} aria-controls="buyer-profile-sidebar" onClick={() => setMobileMenuOpen(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span>Menu</span></button></div></header>
 
             <div className="buyer-profile-content">
                 {section === 'profile' && <>
@@ -868,17 +881,29 @@ export function BuyerProfile({ user, onUserUpdated, onLogout, onNavigateHome, on
                         <NotificationDeviceSettings />
                     </section>
                     {accountSettingsLoading ? <LoadingSkeleton variant="detail" count={2} label="Loading account settings" /> : <>
+                        <FeatureGuidesSettings role="BUYER" />
                         <section className="buyer-account-settings-card" aria-labelledby="notifications-heading">
                             <p className="eyebrow">Notifications</p><h2 id="notifications-heading">Choose what updates you receive</h2>
                             <label className="buyer-account-setting-toggle"><span><strong>Order updates</strong><small>Optional browser alerts for order changes. Required transaction emails and important in-app updates stay on.</small></span><input type="checkbox" checked={accountPreferences.order_notifications} disabled={savingPreference !== null} onChange={(event) => void updateAccountPreference('order_notifications', event.target.checked)} /></label>
                             <label className="buyer-account-setting-toggle"><span><strong>New chat messages</strong><small>Optional email and browser alerts. In-app messages and attention notices always remain available.</small></span><input type="checkbox" checked={accountPreferences.chat_notifications} disabled={savingPreference !== null} onChange={(event) => void updateAccountPreference('chat_notifications', event.target.checked)} /></label>
                             <label className="buyer-account-setting-toggle"><span><strong>Event and promotion updates</strong><small>Optional email and browser alerts about Farmgate calendar changes.</small></span><input type="checkbox" checked={accountPreferences.event_notifications} disabled={savingPreference !== null} onChange={(event) => void updateAccountPreference('event_notifications', event.target.checked)} /></label>
+                            <label className="buyer-account-setting-toggle"><span><strong>Shop announcements</strong><small>Optional updates from shops you follow. Off by default; change this at any time.</small></span><input type="checkbox" checked={accountPreferences.shop_announcement_notifications} disabled={savingPreference !== null} onChange={(event) => void updateAccountPreference('shop_announcement_notifications', event.target.checked)} /></label>
+                        </section>
+                        <section className="buyer-account-settings-card" aria-labelledby="referral-heading">
+                            <p className="eyebrow">Farmgate community</p><h2 id="referral-heading">Use a seller referral code</h2>
+                            <p>Claim a seller referral code before placing your first order. Rewards are not enabled.</p>
+                            <form onSubmit={(event) => void claimReferral(event)}>
+                                <label>Referral code<input autoComplete="off" maxLength={24} required value={referralCode} onChange={(event) => setReferralCode(event.target.value)} /></label>
+                                <button type="submit" disabled={referralClaimBusy || !referralCode.trim()}>{referralClaimBusy ? 'Checking…' : 'Claim code'}</button>
+                            </form>
+                            {referralMessage && <p role="status">{referralMessage}</p>}
                         </section>
                         <section className="buyer-account-settings-card" aria-labelledby="privacy-heading">
                             <p className="eyebrow">Privacy</p><h2 id="privacy-heading">Direct messages</h2>
                             <label className="buyer-account-setting-toggle"><span><strong>Allow direct messages</strong><small>When off, other users cannot start or continue a direct conversation with you. Existing orders and listing interests still determine buyer–seller eligibility.</small></span><input type="checkbox" checked={accountPreferences.allow_direct_messages} disabled={savingPreference !== null} onChange={(event) => void updateAccountPreference('allow_direct_messages', event.target.checked)} /></label>
                         </section>
                     </>}
+                    <FarmgateHelpLegal />
                 </div>}
 
                 {section === 'orders' && <div className="buyer-order-history">

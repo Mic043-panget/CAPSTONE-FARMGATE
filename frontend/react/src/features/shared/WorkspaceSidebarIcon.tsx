@@ -14,6 +14,7 @@ const iconPaths: Record<string, React.ReactNode> = {
     reviews: <><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z" /></>,
     rider: <><circle cx="6" cy="17" r="3" /><circle cx="18" cy="17" r="3" /><path d="m6 17 4-8h4l4 8M9 13h7M12 9l-2-3H7" /></>,
     promotions: <><path d="M20 13 11 22 2 13l9-9h7l2 2v7Z" /><circle cx="15" cy="9" r="1" /><path d="m10 15 4-4m-3 0h.01M13 15h.01" /></>,
+    'seller-center': <><path d="M12 3 14.8 9.2 21.5 10l-4.9 4.7 1.2 6.7L12 18.1l-5.8 3.3 1.2-6.7L2.5 10l6.7-.8L12 3Z" /><path d="M9 12h6M12 9v6" /></>,
     notifications: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
     reports: <><path d="M4 20V11m5 9V5m5 15v-7m5 7V8" /></>,
     chats: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H7l-4 2v-5.2A7.5 7.5 0 1 1 20 11.5Z" /><path d="M8 11h.01M12 11h.01M16 11h.01" /></>,

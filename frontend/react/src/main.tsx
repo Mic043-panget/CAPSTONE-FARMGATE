@@ -6,16 +6,22 @@ import { CheckoutPage } from './features/buyer/CheckoutPage';
 import { ListingDetails } from './features/buyer/ListingDetails';
 import { ProductBrowsePage } from './features/buyer/ProductBrowsePage';
 import { NotificationsPage } from './features/buyer/NotificationsPage';
-import { AdminWorkspace } from './features/admin/AdminWorkspace';
-import { RiderDashboard } from './features/rider/RiderDashboard';
 import { RiderRegistrationPage } from './features/rider/RiderRegistrationPage';
-import { SellerWorkspace } from './features/seller/SellerWorkspace';
 import { AIChatPage } from './features/shared/AIChatPage';
 import { GuestAIChatPage } from './features/shared/GuestAIChatPage';
 import { PromotionsPage } from './features/shared/PromotionsPage';
 import { SellerShopPage } from './features/shared/SellerShopPage';
+import { SellerAccountForm } from './features/shared/SellerAccountForm';
 import { OrderVerificationPage } from './features/shared/OrderVerificationPage';
 import { MobileBottomNavigation } from './features/shared/RoleMobileBottomNavigation';
+import { FarmgateBrand } from './features/shared/FarmgateBrand';
+import {
+    FarmgateHelpLegal,
+    FarmgateLegalInformation,
+    FarmgatePageBottomLegal,
+    farmgateLegalPageFromHash,
+    type FarmgateLegalPage,
+} from './features/shared/FarmgateLegalInformation';
 import api, { initializeCsrf } from './lib/api';
 import { confirmAction, showError, showInfo, showSuccess } from './lib/alerts';
 import type { Category, Listing, User } from './shared/types';
@@ -32,6 +38,9 @@ import { RequestProgress } from './shared/components/RequestProgress';
 import { AppIntro } from './shared/components/AppIntro';
 import { requestBuyerCoordinates } from './shared/geolocation';
 import { ForgotPasswordForm, PasswordResetPage } from './shared/components/PasswordReset';
+import { isRunningAsPWA } from './shared/pwa';
+import { FeatureIntroductionButton, FeatureIntroductionHost } from './shared/components/FeatureIntroduction';
+import type { FeatureIntroductionKey } from './shared/featureIntroductions';
 import {
     email as validateEmail,
     password as validatePassword,
@@ -42,8 +51,20 @@ import {
 import './app.css';
 import './account-workflows.css';
 
+const installedPwa = isRunningAsPWA();
+document.documentElement.classList.toggle('is-pwa', installedPwa);
+
 const BuyerProfile = React.lazy(() => import('./features/buyer/BuyerProfile').then((module) => ({ default: module.BuyerProfile })));
 const OrderDetailsPage = React.lazy(() => import('./features/buyer/OrderDetailsPage').then((module) => ({ default: module.OrderDetailsPage })));
+const AdminWorkspace = React.lazy(() => import('./features/admin/AdminWorkspace').then((module) => ({ default: module.AdminWorkspace })));
+const RiderDashboard = React.lazy(() => import('./features/rider/RiderDashboard').then((module) => ({ default: module.RiderDashboard })));
+const SellerWorkspace = React.lazy(() => import('./features/seller/SellerWorkspace').then((module) => ({ default: module.SellerWorkspace })));
+
+function WorkspaceLoading({ workspace }: { workspace: string }) {
+    return <main className="app-shell" aria-busy="true">
+        <p className="buyer-orders-loading" role="status">Loading {workspace}…</p>
+    </main>;
+}
 
 type MarketplaceView = 'all' | 'top' | 'newest' | 'promotions';
 type BuyerTab = 'home' | 'promotions' | 'chats' | 'notifications' | 'profile';
@@ -67,7 +88,13 @@ type AiListingSearchFilters = {
     sort: 'newest' | 'price_asc' | 'price_desc';
 };
 type ListingBrowseContext = { kind: 'marketplace' } | { kind: 'fixed'; listings: Listing[] };
+type LoginRole = 'buyer' | 'seller' | 'rider';
 const pesoPrice = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function requestedLoginRole(): LoginRole {
+    const role = new URLSearchParams(window.location.search).get('login_role');
+    return role === 'seller' || role === 'rider' ? role : 'buyer';
+}
 
 function formatListingAge(months: number): string {
     const years = Math.floor(months / 12);
@@ -280,15 +307,40 @@ function RegistrationPhoneVerificationDialog({ user, code, error, message, loadi
     </div>;
 }
 
-function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'credentials' | 'forgot' }) {
+function FarmgateAuthVisual({ onBack }: { onBack: () => void }) {
+    return <aside className="farmgate-login-visual">
+        <header className="farmgate-login-mobile-header">
+            <button type="button" aria-label="Back to marketplace" onClick={onBack}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /><path d="M9 12h11" /></svg>
+            </button>
+            <svg className="farmgate-login-mobile-leaf" aria-hidden="true" viewBox="0 0 32 32" fill="none"><path d="M25.8 4.7C14 4.8 6.4 9.2 5.1 17.1c-.8 4.6 2 8.6 6.4 9.1C21 27.3 27.8 17.7 25.8 4.7Z" fill="currentColor" /><path d="M8 24c4.2-5.3 8.8-9.2 14.2-12.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+            <span className="brand-wordmark">FARM<span>GATE</span></span>
+        </header>
+        <div className="farmgate-login-landscape" aria-hidden="true">
+            <img className="farmgate-login-photo" src="/images/farmgate-cattle-pasture.jpg" alt="" />
+        </div>
+        <div className="farmgate-login-visual-copy">
+            <p className="farmgate-login-kicker">Farmgate marketplace</p>
+            <h2>From farm to your doorstep.</h2>
+            <p>Connecting buyers, farmers, and local livestock communities.</p>
+        </div>
+    </aside>;
+}
+
+function FarmgateApp({ initialAuthView = 'credentials', legalPage, openLoginPage = false }: { initialAuthView?: 'credentials' | 'forgot'; legalPage: FarmgateLegalPage | null; openLoginPage?: boolean }) {
     const passwordPolicy = usePasswordPolicy();
+    const googleSellerCompletion = new URLSearchParams(window.location.search).get('complete_seller_account') === '1';
     const [user, setUser] = React.useState<User | null>(null);
     const userRef = React.useRef<User | null>(null);
     const [mode, setMode] = React.useState<'login' | 'register'>('login');
     const [authView, setAuthView] = React.useState<'credentials' | 'forgot'>(initialAuthView);
+    const isLoginView = mode === 'login' && authView === 'credentials';
+    const isRegistrationView = mode === 'register' && authView === 'credentials';
+    const isBrandedAuthView = isLoginView || isRegistrationView;
     const [name, setName] = React.useState('');
     const [email, setEmail] = React.useState('');
     const [password, setPassword] = React.useState('');
+    const [rememberMe, setRememberMe] = React.useState(false);
     const [passwordConfirmation, setPasswordConfirmation] = React.useState('');
     const [phoneNumber, setPhoneNumber] = React.useState('');
     const [phoneCode, setPhoneCode] = React.useState('');
@@ -302,6 +354,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     const [phoneFlowError, setPhoneFlowError] = React.useState('');
     const [phoneFlowMessage, setPhoneFlowMessage] = React.useState('');
     const [phoneFlowLoading, setPhoneFlowLoading] = React.useState(false);
+    const [selectedLoginRole, setSelectedLoginRole] = React.useState<LoginRole>(requestedLoginRole);
     const [role, setRole] = React.useState<'BUYER' | 'SELLER'>('BUYER');
     const [loading, setLoading] = React.useState(true);
     const [error, setError] = React.useState<string | null>(null);
@@ -352,8 +405,10 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     const [marketplaceRetry, setMarketplaceRetry] = React.useState(0);
     const [listingPage, setListingPage] = React.useState(1);
     const [listingLastPage, setListingLastPage] = React.useState(1);
-    const [authOpen, setAuthOpen] = React.useState(initialAuthView === 'forgot');
+    const [authOpen, setAuthOpen] = React.useState(initialAuthView === 'forgot' || openLoginPage);
     const [authSubmitAttempt, setAuthSubmitAttempt] = React.useState(0);
+    const [authSubmitting, setAuthSubmitting] = React.useState(false);
+    const authSubmitInFlightRef = React.useRef(false);
     const authFormRef = React.useRef<HTMLFormElement>(null);
     const authValues = { name, email, password, passwordConfirmation, phoneNumber };
     const authValidation = useFormValidation(authValues, {
@@ -375,10 +430,20 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         formRef: authFormRef,
         dependencies: { password: ['passwordConfirmation'] },
     });
+    React.useEffect(() => {
+        if (!openLoginPage) return;
+
+        setMode('login');
+        setAuthView('credentials');
+        setAuthOpen(true);
+        setAuthSubmitAttempt(0);
+        setError(null);
+        authValidation.resetValidation();
+    }, [openLoginPage]);
     const [isPromotionsPage, setIsPromotionsPage] = React.useState(() => /^#promotions(?:\/|$)/.test(window.location.hash) || ['#calendar', '#events', '#special-deals'].includes(window.location.hash) || /^#calendar\/(?:event|promotion)\/\d+$/.test(window.location.hash));
     const [promotionsTab, setPromotionsTab] = React.useState<PromotionsTab>(() => promotionsTabFromHash(window.location.hash));
     const [buyerTab, setBuyerTab] = React.useState<BuyerTab>(() => buyerTabFromHash(window.location.hash));
-    const [buyerProfileInitialSection, setBuyerProfileInitialSection] = React.useState<'profile' | 'addresses' | 'settings' | 'notification-settings'>('profile');
+    const [buyerProfileInitialSection, setBuyerProfileInitialSection] = React.useState<'profile' | 'addresses' | 'settings' | 'notification-settings' | 'orders'>('profile');
     const [buyerUnreadNotificationCount, setBuyerUnreadNotificationCount] = React.useState(0);
     const [buyerUnreadChatCount, setBuyerUnreadChatCount] = React.useState(0);
     const [productListingId, setProductListingId] = React.useState<number | null>(() => listingIdFromHash(window.location.hash));
@@ -422,52 +487,14 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             failed: 'Google sign-in could not be completed. Please try again.',
             unverified: 'Google sign-in requires a verified email address.',
             'account-conflict': 'That Google account is linked to a different FARMGATE account.',
+            'role-mismatch': 'This Google account is not registered for the selected account type.',
         };
         if (messages[result]) {
             setError(messages[result]);
             showError(messages[result]);
             setAuthOpen(true);
         }
-        window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`);
-    }, []);
-
-    React.useEffect(() => {
-        const query = new URLSearchParams(window.location.search);
-        const paymentResult = query.get('payment');
-        const orderId = Number(query.get('order_id'));
-        if (!paymentResult) return;
-
-        if (paymentResult === 'cancelled') {
-            showError('PayMongo checkout was cancelled. The order will not be sent to the seller unless payment is confirmed.');
-        } else if (paymentResult === 'success' && Number.isInteger(orderId) && orderId > 0) {
-            let active = true;
-            void (async () => {
-                for (let attempt = 0; attempt < 8 && active; attempt++) {
-                    try {
-                        const response = await api.get<{ order: { payment_status: string; order_reference: string } }>(`/api/orders/${orderId}`);
-                        if (!active) return;
-                        if (response.data.order.payment_status === 'PAID') {
-                            showSuccess(`Payment for order ${response.data.order.order_reference} was confirmed. The seller will review your order.`);
-                            return;
-                        }
-                        if (['FAILED', 'UNPAID'].includes(response.data.order.payment_status)) {
-                            showError('PayMongo did not confirm this payment. Check your orders before trying again.');
-                            return;
-                        }
-                    } catch {
-                        if (active) showError('Payment confirmation is still processing. Check your orders in a moment.');
-                        return;
-                    }
-                    await new Promise((resolve) => window.setTimeout(resolve, 1500));
-                }
-                if (active) showError('Payment confirmation is still processing. Do not retry until the order payment status updates.');
-            })();
-
-            window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`);
-            return () => { active = false; };
-        } else {
-            showError('The payment return did not include a valid order reference.');
-        }
+        if (result === 'seller-completion') return;
         window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`);
     }, []);
 
@@ -479,6 +506,10 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         function syncPageFromHash() {
             const hash = window.location.hash;
             const previousHash = routeHashRef.current;
+            if (farmgateLegalPageFromHash(hash)) {
+                routeHashRef.current = hash;
+                return;
+            }
             const browseId = browseListingIdFromHash(hash);
             if (browseListingIdFromHash(previousHash) !== null && browseId === null && listingIdFromHash(hash) === null && browseOriginRef.current) {
                 const originScrollY = browseOriginRef.current.scrollY;
@@ -826,6 +857,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
 
     async function submit(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (authSubmitInFlightRef.current || loading) return;
         setError(null);
         setAuthSubmitAttempt((attempt) => attempt + 1);
         const validation = authValidation.validateForm();
@@ -836,13 +868,15 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             return;
         }
         const submittedValues = { ...authValues };
+        authSubmitInFlightRef.current = true;
+        if (mode === 'login') setAuthSubmitting(true);
         setLoading(true);
 
         try {
             await initializeCsrf();
             const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
             const payload = mode === 'login'
-                ? { email, password }
+                ? { email, password, remember: rememberMe, workspace: selectedLoginRole.toUpperCase() }
                 : {
                     name,
                     email,
@@ -879,7 +913,34 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 showSuccess('Signed in successfully.');
             }
         } catch (requestError: any) {
-            const errorMessage = requestError.response?.data?.message ?? requestError.userMessage ?? 'We could not complete that request.';
+            const responseStatus = requestError.response?.status;
+            const responseMessage = requestError.response?.data?.message;
+            const loginMessage = [responseMessage, requestError.userMessage]
+                .filter((message): message is string => typeof message === 'string')
+                .join(' ')
+                .toLowerCase();
+            const loginErrorMessage = !requestError.response
+                ? "We couldn't connect to Farmgate. Please check your connection and try again."
+                : responseStatus === 429
+                    ? 'Too many sign-in attempts. Please wait a moment and try again.'
+                    : /email.{0,40}(not verified|unverified|verification)|(?:verify|verification).{0,40}email/.test(loginMessage)
+                        ? 'Please verify your email before signing in. Check your inbox for the verification link.'
+                        : /phone|mobile.{0,40}verif/.test(loginMessage)
+                            ? 'Please verify your mobile number before signing in.'
+                            : /selected workspace|does not have access/.test(loginMessage)
+                                ? 'Your credentials are valid, but this account is not registered for the selected workspace. Choose the correct role or use its account.'
+                        : /suspend|deactivat|account.{0,20}disabled/.test(loginMessage)
+                            ? 'This account cannot sign in right now. Please contact Farmgate support.'
+                            : responseStatus === 401 || responseStatus === 422
+                                ? 'Incorrect email or password. Please try again.'
+                                : responseStatus === 419
+                                    ? 'Your session has expired. Refresh the page and try again.'
+                                    : responseStatus !== undefined && responseStatus >= 500
+                                        ? 'Farmgate is temporarily unavailable. Please try again in a moment.'
+                                        : "We couldn't sign you in. Please try again.";
+            const errorMessage = mode === 'login'
+                ? loginErrorMessage
+                : responseMessage ?? requestError.userMessage ?? 'We could not complete that request.';
             if (
                 mode === 'register'
                 && role === 'SELLER'
@@ -902,6 +963,8 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 reportError(appliedErrors.formMessage ?? errorMessage);
             }
         } finally {
+            authSubmitInFlightRef.current = false;
+            setAuthSubmitting(false);
             setLoading(false);
         }
     }
@@ -912,6 +975,16 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
         setAuthSubmitAttempt(0);
         setError(null);
         authValidation.resetValidation();
+    }
+
+    function registerForSelectedRole() {
+        if (selectedLoginRole === 'rider') {
+            window.location.assign('/rider/register');
+            return;
+        }
+
+        setRole(selectedLoginRole === 'seller' ? 'SELLER' : 'BUYER');
+        changeAuthMode('register');
     }
 
     function changeAuthView(nextView: 'credentials' | 'forgot') {
@@ -1051,6 +1124,24 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             setAuthOpen(false);
             logoutInFlightRef.current = false;
             if (loggedOut) showSuccess('You have been logged out.');
+        }
+    }
+
+    async function switchAccount(targetRole: 'BUYER' | 'SELLER' | 'RIDER') {
+        if (logoutInFlightRef.current) return;
+
+        logoutInFlightRef.current = true;
+        try {
+            await api.delete('/api/notifications/push-subscriptions', { data: { all: true } });
+            await api.post('/api/auth/logout');
+            clearClientSession();
+
+            const target = new URL('/', window.location.origin);
+            target.searchParams.set('login_role', targetRole.toLowerCase());
+            target.hash = 'login';
+            window.location.assign(target.href);
+        } finally {
+            logoutInFlightRef.current = false;
         }
     }
 
@@ -1302,6 +1393,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     function navigateOrderList() {
         setOrderDetailsId(null);
         setBuyerTab('profile');
+        setBuyerProfileInitialSection('orders');
         window.history.pushState({}, '', '#profile');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -1379,31 +1471,57 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
     const installPrompt = useInstallFarmgatePrompt(isPublicLanding);
     const showMobileMarketplaceNavigation = (user?.role === 'BUYER' || !user) && productBrowseListingId === null;
     if (window.location.pathname === '/rider/register') {
-        return <RiderRegistrationPage initialUser={user ?? undefined} onError={reportError} onLogout={logout} />;
+        return <RiderRegistrationPage initialUser={user ?? undefined} onError={reportError} onLogout={logout} onSwitchAccount={switchAccount} />;
+    }
+
+    if (googleSellerCompletion && !user) {
+        return <main className="app-shell seller-google-completion-page">
+            <div className="farmgate-login-grid">
+                <FarmgateAuthVisual onBack={() => window.location.assign('/?login_role=seller#login')} />
+                <section className="farmgate-login-panel farmgate-registration-panel" aria-label="Complete seller account">
+                    <FarmgateBrand />
+                    <SellerAccountForm
+                        mode="google"
+                        onSuccess={(registeredUser) => {
+                            window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`);
+                            setUser(registeredUser);
+                            showSuccess('Seller account completed. Welcome to FARMGATE.');
+                        }}
+                    />
+                </section>
+            </div>
+            <FarmgatePageBottomLegal />
+        </main>;
     }
 
     if (user?.role === 'RIDER' && !user.rider_profile?.is_verified) {
-        return <RiderRegistrationPage initialUser={user} onError={reportError} onLogout={logout} />;
+        return <RiderRegistrationPage initialUser={user} onError={reportError} onLogout={logout} onSwitchAccount={switchAccount} />;
     }
 
-    if (loading && !user) {
+    if (loading && !user && !legalPage) {
         return <main className="app-shell"><div className="loading-state"><span className="loading-mark" />Loading FARMGATE...</div></main>;
     }
 
     if (user?.role === 'ADMIN') {
-        return <AdminWorkspace userName={user.name} profilePhotoUrl={user.profile_photo_url} onError={reportError} onLogout={logout} />;
+        return <React.Suspense fallback={<WorkspaceLoading workspace="administrator workspace" />}>
+            <AdminWorkspace userId={user.id ?? 0} userName={user.name} profilePhotoUrl={user.profile_photo_url} onError={reportError} onLogout={logout} legalPage={legalPage} />
+        </React.Suspense>;
     }
 
     if (user?.role === 'SELLER') {
         return <>
-            <SellerWorkspace categories={categories} error={error} user={user} onError={reportError} onUserUpdated={setUser} onLogout={logout} />
+            <React.Suspense fallback={<WorkspaceLoading workspace="seller workspace" />}>
+                <SellerWorkspace categories={categories} error={error} user={user} onError={reportError} onUserUpdated={setUser} onLogout={logout} onSwitchAccount={switchAccount} legalPage={legalPage} />
+            </React.Suspense>
             {phoneVerificationPrompt && <RegistrationPhoneVerificationDialog user={user} code={phoneCode} error={phoneFlowError} message={phoneFlowMessage} loading={phoneFlowLoading} onCodeChange={setPhoneCode} onVerify={verifyRegistrationPhone} onResend={() => void resendRegistrationPhoneCode()} onClose={() => setPhoneVerificationPrompt(false)} />}
         </>;
     }
 
     if (user?.role === 'RIDER') {
         return <>
-            <RiderDashboard user={user} onUserUpdated={setUser} onError={reportError} onLogout={logout} />
+            <React.Suspense fallback={<WorkspaceLoading workspace="rider workspace" />}>
+                <RiderDashboard user={user} onUserUpdated={setUser} onError={reportError} onLogout={logout} onSwitchAccount={switchAccount} legalPage={legalPage} />
+            </React.Suspense>
             {phoneVerificationPrompt && <RegistrationPhoneVerificationDialog user={user} code={phoneCode} error={phoneFlowError} message={phoneFlowMessage} loading={phoneFlowLoading} onCodeChange={setPhoneCode} onVerify={verifyRegistrationPhone} onResend={() => void resendRegistrationPhoneCode()} onClose={() => setPhoneVerificationPrompt(false)} />}
         </>;
     }
@@ -1452,7 +1570,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
             {user?.role === 'BUYER' && <BuyerCart open={cartOpen} onClose={() => setCartOpen(false)} onCheckout={() => { setCheckoutBuyNow(null); setCartOpen(false); setCheckoutOpen(true); }} onCartCountChange={setCartCount} onError={reportError} />}
             {checkoutOpen && user?.role === 'BUYER' && <CheckoutPage user={user} buyNow={checkoutBuyNow} onCancel={() => setCheckoutOpen(false)} onManageAddresses={() => { setCheckoutOpen(false); navigateBuyerTab('profile', 'addresses'); }} onComplete={(_orderId, fromCart) => { if (fromCart) setCartCount(0); setCheckoutOpen(false); setCheckoutBuyNow(null); }} onError={reportError} />}
             <>
-            {orderDetailsId !== null && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading order details...</p></section>}><OrderDetailsPage orderId={orderDetailsId} user={user} onBack={navigateOrderList} onChatWithSeller={(sellerId) => void startOrderChat(sellerId, orderDetailsId)} onOpenSeller={navigateSellerShop} onError={reportError} /></React.Suspense> : productListingId !== null ? <ListingDetails listingId={productListingId} canPurchase={user?.role === 'BUYER'} canReport={user?.role === 'BUYER'} onBack={backFromProductDetails} onOpenListing={(id, relatedListings) => navigateContextListing(id, relatedListings)} onOpenSeller={navigateSellerShop} onAddToCart={addListingToCart} onBuyNow={buyListingNow} onError={reportError} /> : productBrowseListingId !== null ? <ProductBrowsePage
+            {legalPage ? <FarmgateLegalInformation page={legalPage} /> : orderDetailsId !== null && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading order details...</p></section>}><OrderDetailsPage orderId={orderDetailsId} user={user} onBack={navigateOrderList} onChatWithSeller={(sellerId) => void startOrderChat(sellerId, orderDetailsId)} onOpenSeller={navigateSellerShop} onError={reportError} /></React.Suspense> : productListingId !== null ? <ListingDetails listingId={productListingId} canPurchase={user?.role === 'BUYER'} canReport={user?.role === 'BUYER'} onBack={backFromProductDetails} onOpenListing={(id, relatedListings) => navigateContextListing(id, relatedListings)} onOpenSeller={navigateSellerShop} onAddToCart={addListingToCart} onBuyNow={buyListingNow} onError={reportError} /> : productBrowseListingId !== null ? <ProductBrowsePage
                 listingId={productBrowseListingId}
                 listings={browseContext.kind === 'fixed' ? browseContext.listings : listings}
                 isMarketplaceContext={browseContext.kind === 'marketplace'}
@@ -1479,7 +1597,7 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                 onRequireLogin={() => setAuthOpen(true)}
                 onManageAddresses={() => navigateBuyerTab('profile', 'addresses')}
                 onError={reportError}
-            /> : sellerShopId !== null ? <SellerShopPage sellerId={sellerShopId} onOpenListing={(id, shopListings) => navigateContextListing(id, shopListings)} onMessageSeller={(sellerId) => void messageSellerFromShop(sellerId)} onBack={() => navigateMarketplace('all')} onError={reportError} canEstimateDelivery={user?.role === 'BUYER'} onManageAddresses={() => navigateBuyerTab('profile', 'addresses')} /> : user?.role === 'BUYER' && buyerTab === 'chats' ? <AIChatPage role="BUYER" initialConversationId={chatDetails.conversationId ?? undefined} orderId={chatDetails.orderId ?? undefined} onUnreadMessagesRead={refreshBuyerNavigationCounts} onOpenOrder={navigateOrderDetails} /> : !user && buyerTab === 'chats' ? <GuestAIChatPage onBack={() => navigateMarketplace('all')} /> : user?.role === 'BUYER' && buyerTab === 'notifications' ? <NotificationsPage onOpenOrder={navigateOrderDetails} onOpenConversation={navigateBuyerChat} onOpenEvent={navigateCalendarEvent} onOpenPromotion={navigatePromotionDetail} onNotificationsRead={clearBuyerNotificationBadge} onOpenSettings={() => navigateBuyerTab('profile', 'notification-settings')} /> : buyerTab === 'profile' && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading your account...</p></section>}><BuyerProfile user={user} onUserUpdated={setUser} onLogout={logout} onNavigateHome={() => navigateBuyerTab('home')} onOpenOrder={navigateOrderDetails} initialSection={buyerProfileInitialSection} /></React.Suspense> : isPromotionsPage ? <PromotionsPage initialTab={promotionsTab} onTabChange={navigatePromotions} onOpenListing={(id) => navigateListingBrowse(id, { kind: 'fixed', listings: [] })} onOpenSeller={navigateSellerShop} showCalendar={user?.role === 'BUYER'} canEstimateDelivery={user?.role === 'BUYER'} onManageAddresses={() => navigateBuyerTab('profile', 'addresses')} /> : <>
+            /> : sellerShopId !== null ? <SellerShopPage sellerId={sellerShopId} onOpenListing={(id, shopListings) => navigateContextListing(id, shopListings)} onMessageSeller={(sellerId) => void messageSellerFromShop(sellerId)} onBack={() => navigateMarketplace('all')} onError={reportError} canEstimateDelivery={user?.role === 'BUYER'} canFollow={user?.role === 'BUYER'} onRequireLogin={() => setAuthOpen(true)} onManageAddresses={() => navigateBuyerTab('profile', 'addresses')} /> : user?.role === 'BUYER' && buyerTab === 'chats' ? <AIChatPage role="BUYER" initialConversationId={chatDetails.conversationId ?? undefined} orderId={chatDetails.orderId ?? undefined} onUnreadMessagesRead={refreshBuyerNavigationCounts} onOpenOrder={navigateOrderDetails} /> : !user && buyerTab === 'chats' ? <GuestAIChatPage onBack={() => navigateMarketplace('all')} /> : user?.role === 'BUYER' && buyerTab === 'notifications' ? <NotificationsPage onOpenOrder={navigateOrderDetails} onOpenConversation={navigateBuyerChat} onOpenEvent={navigateCalendarEvent} onOpenPromotion={navigatePromotionDetail} onNotificationsRead={clearBuyerNotificationBadge} onOpenSettings={() => navigateBuyerTab('profile', 'notification-settings')} /> : buyerTab === 'profile' && user?.role === 'BUYER' ? <React.Suspense fallback={<section className="buyer-profile-main" aria-busy="true"><p className="buyer-orders-loading">Loading your account...</p></section>}><BuyerProfile user={user} onUserUpdated={setUser} onLogout={logout} onSwitchAccount={switchAccount} onNavigateHome={() => navigateBuyerTab('home')} onOpenOrder={navigateOrderDetails} initialSection={buyerProfileInitialSection} /></React.Suspense> : isPromotionsPage ? <PromotionsPage initialTab={promotionsTab} onTabChange={navigatePromotions} onOpenListing={(id) => navigateListingBrowse(id, { kind: 'fixed', listings: [] })} onOpenSeller={navigateSellerShop} showCalendar={user?.role === 'BUYER'} canEstimateDelivery={user?.role === 'BUYER'} onManageAddresses={() => navigateBuyerTab('profile', 'addresses')} /> : <>
             <div className="marketplace-top">
                 <section className="promo-market-grid" aria-label="FarmGate promotions" data-mobile-feature={mobileFeatureTab}>
                     <div className="promo-feature-track" ref={promoFeatureTrackRef} onPointerDown={pausePromoAutoScroll} onPointerEnter={pausePromoAutoScroll} onFocusCapture={pausePromoAutoScroll} onScroll={syncMobileFeature}>
@@ -1645,57 +1763,171 @@ function FarmgateApp({ initialAuthView = 'credentials' }: { initialAuthView?: 'c
                     : <button type="button" className={!user && buyerTab === 'chats' ? 'active' : ''} aria-current={!user && buyerTab === 'chats' ? 'page' : undefined} onClick={() => navigateBuyerTab('chats')}><BuyerNavigationIcon name="chats" /><span>Chats</span></button>}
                 <button type="button" className={user?.role === 'BUYER' && buyerTab === 'profile' ? 'active' : ''} aria-current={user?.role === 'BUYER' && buyerTab === 'profile' ? 'page' : undefined} onClick={() => user?.role === 'BUYER' ? navigateBuyerTab('profile') : setAuthOpen(true)}><BuyerNavigationIcon name="profile" /><span>Account</span></button>
             </MobileBottomNavigation>}
+            {!authOpen && <FarmgatePageBottomLegal />}
             {!user && authOpen && (
-                <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setAuthOpen(false); }}>
-                    <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+                <div className={`modal-backdrop${isBrandedAuthView ? ' farmgate-login-backdrop' : ''}`} role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setAuthOpen(false); }}>
+                    <section className={`auth-modal${isBrandedAuthView ? ' farmgate-login-page' : ''}${!isLoginView ? ' farmgate-registration-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="auth-title">
                         <button className="modal-close" type="button" aria-label="Close login dialog" onClick={() => setAuthOpen(false)}>×</button>
-                        <div className="mode-switch" role="tablist" aria-label="Account action">
-                            <button type="button" className={mode === 'login' ? 'selected' : ''} onClick={() => changeAuthMode('login')}>Log in</button>
-                            <button type="button" className={mode === 'register' ? 'selected' : ''} onClick={() => changeAuthMode('register')}>Create account</button>
-                        </div>
-                        {authView === 'forgot'
-                            ? <>
+                        {isLoginView ? (
+                            <>
+                                <div className="farmgate-login-grid">
+                                    <FarmgateAuthVisual onBack={() => { setAuthOpen(false); navigateMarketplace('all'); }} />
+                                    <section className={`farmgate-login-panel${isLoginView ? '' : ' farmgate-registration-panel'}`} aria-labelledby="auth-title">
+                                        <FarmgateBrand />
+                                        <div className="farmgate-login-role-switcher" role="group" aria-label="Select account type">
+                                            {([
+                                                { id: 'buyer', label: 'Buyer' },
+                                                { id: 'seller', label: 'Seller' },
+                                                { id: 'rider', label: 'Rider' },
+                                            ] as const).map((loginRole) => <button
+                                                key={loginRole.id}
+                                                type="button"
+                                                className={`farmgate-login-role${selectedLoginRole === loginRole.id ? ' is-active' : ''}`}
+                                                aria-pressed={selectedLoginRole === loginRole.id}
+                                                disabled={authSubmitting}
+                                                onClick={() => { setSelectedLoginRole(loginRole.id); setError(null); }}
+                                            >
+                                                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                                    {loginRole.id === 'buyer' && <><path d="M3 8h18l-1.6 12H4.6L3 8Z" /><path d="M8 9V6a4 4 0 0 1 8 0v3" /></>}
+                                                    {loginRole.id === 'seller' && <><path d="M3 10h18v10H3z" /><path d="m2 10 2-6h16l2 6" /><path d="M8 20v-6h8v6M3 10c0 1.1.9 2 2 2s2-.9 2-2c0 1.1.9 2 2 2s2-.9 2-2c0 1.1.9 2 2 2s2-.9 2-2c0 1.1.9 2 2 2s2-.9 2-2" /></>}
+                                                    {loginRole.id === 'rider' && <><path d="M3 6h11v12H3z" /><path d="M14 10h4l3 4v4h-7" /><circle cx="7.5" cy="18" r="2" /><circle cx="18" cy="18" r="2" /></>}
+                                                </svg>
+                                                <span>{loginRole.label}</span>
+                                            </button>)}
+                                        </div>
+                                        <div className="farmgate-login-heading">
+                                            <h1 id="auth-title">{selectedLoginRole[0].toUpperCase() + selectedLoginRole.slice(1)} Login</h1>
+                                            <p>{selectedLoginRole === 'buyer'
+                                                ? 'Discover and purchase livestock.'
+                                                : selectedLoginRole === 'seller'
+                                                    ? 'Manage your livestock and orders.'
+                                                    : 'Manage your deliveries and earnings.'}</p>
+                                        </div>
+                                        <form ref={authFormRef} className="farmgate-login-form" noValidate onSubmit={submit} aria-busy={authSubmitting}>
+                                            <ValidatedField
+                                                id="login-email"
+                                                name="email"
+                                                serverError={authValidation.serverErrors.email}
+                                                validationTrigger={authSubmitAttempt}
+                                                label="Email address"
+                                                type="email"
+                                                autoComplete="username"
+                                                placeholder="Enter your email"
+                                                value={email}
+                                                onChange={(value) => { authValidation.markFieldChanged('email'); setEmail(value); setError(null); }}
+                                                validate={authValidation.validatorFor('email')}
+                                                leadingIcon={<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg>}
+                                                required
+                                            />
+                                            <ValidatedField
+                                                id="login-password"
+                                                name="password"
+                                                serverError={authValidation.serverErrors.password}
+                                                validationTrigger={authSubmitAttempt}
+                                                label="Password"
+                                                type="password"
+                                                autoComplete="current-password"
+                                                placeholder="Enter your password"
+                                                value={password}
+                                                onChange={(value) => { authValidation.markFieldChanged('password'); setPassword(value); setError(null); }}
+                                                validate={authValidation.validatorFor('password')}
+                                                leadingIcon={<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /><path d="M12 14v3" /></svg>}
+                                                required
+                                            />
+                                            <div className="farmgate-login-options">
+                                                <label className="farmgate-login-remember">
+                                                    <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
+                                                    <span>Remember me</span>
+                                                </label>
+                                                <button type="button" className="auth-forgot-password" onClick={() => changeAuthView('forgot')}>Forgot password?</button>
+                                            </div>
+                                            {(authValidation.formError || error) && <p className="error" role="alert">{authValidation.formError || error}</p>}
+                                            <button type="submit" className="farmgate-login-submit" disabled={loading || authSubmitting}>
+                                                {authSubmitting && <span className="farmgate-login-spinner" aria-hidden="true" />}
+                                                <span>{authSubmitting ? 'Signing in...' : `Sign in as ${selectedLoginRole[0].toUpperCase() + selectedLoginRole.slice(1)}`}</span>
+                                                {!authSubmitting && <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></svg>}
+                                            </button>
+                                        </form>
+                                        <p className="farmgate-login-create">{selectedLoginRole === 'seller' ? 'New to Farmgate?' : selectedLoginRole === 'rider' ? 'Interested in delivering?' : 'New to Farmgate?'} <button type="button" onClick={registerForSelectedRole}>{selectedLoginRole === 'seller' ? 'Become a seller' : selectedLoginRole === 'rider' ? 'Become a rider' : 'Create account'}</button></p>
+                                        {selectedLoginRole !== 'rider' && <>
+                                            <div className="auth-divider"><span>or</span></div>
+                                            <button className="google-auth-button" type="button" onClick={() => window.location.assign(`/api/auth/google/redirect?role=${selectedLoginRole.toUpperCase()}`)}>
+                                                <span className="google-auth-mark" aria-hidden="true">G</span>
+                                                Continue with Google
+                                            </button>
+                                        </>}
+                                        <button
+                                            type="button"
+                                            className="farmgate-login-back"
+                                            onClick={() => { setAuthOpen(false); navigateMarketplace('all'); }}
+                                        >
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 19-7-7 7-7" /><path d="M5 12h14" /></svg>
+                                            Back to marketplace
+                                        </button>
+                                        <FarmgateHelpLegal onNavigate={() => setAuthOpen(false)} />
+                                    </section>
+                                </div>
+                                <FarmgatePageBottomLegal onNavigate={() => setAuthOpen(false)} />
+                            </>
+                        ) : authView === 'forgot' ? (
+                            <>
+                                <div className="mode-switch" role="tablist" aria-label="Account action">
+                                    <button type="button" className={mode === 'login' ? 'selected' : ''} onClick={() => changeAuthMode('login')}>Log in</button>
+                                    <button type="button" className={mode === 'register' ? 'selected' : ''} onClick={() => changeAuthMode('register')}>Create account</button>
+                                </div>
                                 <h2 id="auth-title">Reset your password</h2>
                                 <ForgotPasswordForm initialEmail={email} onBack={() => changeAuthView('credentials')} />
                             </>
-                            : <>
-                        <h2 id="auth-title">{mode === 'login' ? 'Return to your account' : 'Join the marketplace'}</h2>
-                        <form ref={authFormRef} noValidate onSubmit={submit}>
-                            {mode === 'register' && <ValidatedField name="name" serverError={authValidation.serverErrors.name} validationTrigger={authSubmitAttempt} label="Name" value={name} onChange={(value) => { authValidation.markFieldChanged('name'); setName(value); setError(null); }} validate={authValidation.validatorFor('name')} />}
-                            {mode === 'register' && <ValidatedField name="phoneNumber" serverError={authValidation.serverErrors.phoneNumber} validationTrigger={authSubmitAttempt} label="Phone number" type="tel" value={phoneNumber} onChange={updateSellerRegistrationPhoneNumber} validate={authValidation.validatorFor('phoneNumber')} />}
-                            <ValidatedField name="email" serverError={authValidation.serverErrors.email} validationTrigger={authSubmitAttempt} label="Email" type="email" value={email} onChange={(value) => { authValidation.markFieldChanged('email'); setEmail(value); setError(null); }} validate={authValidation.validatorFor('email')} />
-                            <ValidatedField name="password" serverError={authValidation.serverErrors.password} validationTrigger={authSubmitAttempt} label="Password" type="password" value={password} onChange={(value) => { authValidation.markFieldChanged('password'); setPassword(value); setError(null); }} validate={authValidation.validatorFor('password')} minLength={mode === 'register' ? passwordPolicy.minimumLength : undefined} />
-                            {mode === 'register' && <>
-                                <ValidatedField name="passwordConfirmation" serverError={authValidation.serverErrors.passwordConfirmation} validationTrigger={authSubmitAttempt} label="Confirm password" type="password" value={passwordConfirmation} onChange={(value) => { authValidation.markFieldChanged('passwordConfirmation'); setPasswordConfirmation(value); setError(null); }} validate={authValidation.validatorFor('passwordConfirmation')} minLength={passwordPolicy.minimumLength} />
-                                <ValidatedField as="select" label="Account type" value={role} onChange={(value) => setRole(value as 'BUYER' | 'SELLER')}>
-                                    <option value="BUYER">Buyer</option>
-                                    <option value="SELLER">Seller</option>
-                                </ValidatedField>
-                            </>}
-                            {mode === 'register' && role === 'SELLER' && <section className="seller-registration-phone" aria-labelledby="seller-registration-phone-title">
-                                <div><strong id="seller-registration-phone-title">Verify your phone number</strong><p>We’ll text a six-digit code before creating your seller account.</p></div>
-                                {sellerRegistrationCodeSent && !sellerRegistrationVerificationToken && <label>Verification code<input type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={sellerRegistrationCode} onChange={(event) => setSellerRegistrationCode(event.target.value.replace(/\D/g, '').slice(0, 6))} /></label>}
-                                {!sellerRegistrationVerificationToken && <div className="seller-registration-phone-actions">
-                                    <button type="button" disabled={sellerRegistrationPhoneLoading} onClick={() => void sendSellerRegistrationPhoneCode()}>{sellerRegistrationPhoneLoading ? 'Sending...' : sellerRegistrationCodeSent ? 'Resend code' : 'Send verification code'}</button>
-                                    {sellerRegistrationCodeSent && <button type="button" disabled={sellerRegistrationPhoneLoading || sellerRegistrationCode.length !== 6} onClick={() => void verifySellerRegistrationPhoneCode()}>{sellerRegistrationPhoneLoading ? 'Checking...' : 'Verify code'}</button>}
-                                </div>}
-                                {sellerRegistrationPhoneError && <p className="error" role="alert">{sellerRegistrationPhoneError}</p>}
-                                {sellerRegistrationPhoneMessage && <p className={sellerRegistrationVerificationToken ? 'seller-registration-phone-success' : ''} role="status">{sellerRegistrationPhoneMessage}</p>}
-                            </section>}
-                            {passwordPolicy.loadError && mode === 'register' && <p className="error" role="status">Current password requirements could not be loaded. The server will still validate your password.</p>}
-                            {(authValidation.formError || error) && <p className="error" role="alert">{authValidation.formError || error}</p>}
-                            <button type="submit" disabled={loading || (mode === 'register' && role === 'SELLER' && !sellerRegistrationVerificationToken)}>{loading ? 'Working...' : mode === 'login' ? 'Log in' : mode === 'register' && role === 'SELLER' && !sellerRegistrationVerificationToken ? 'Verify your phone to continue' : 'Create account'} <span>↗</span></button>
-                        </form>
-                        {mode === 'login' && <>
-                            <button className="auth-forgot-password" type="button" onClick={() => changeAuthView('forgot')}>Forgot password?</button>
-                            <div className="auth-divider"><span>or</span></div>
-                            <button className="google-auth-button" type="button" onClick={() => window.location.assign('/api/auth/google/redirect')}>
-                                <span className="google-auth-mark" aria-hidden="true">G</span>
-                                Continue with Google
-                            </button>
-                        </>}
-                        <p className="rider-registration-link">Applying as a rider? <a href="/rider/register">Start rider registration</a></p>
-                            </>}
+                        ) : (
+                            <>
+                                <div className="farmgate-login-grid">
+                                    <FarmgateAuthVisual onBack={() => { setAuthOpen(false); navigateMarketplace('all'); }} />
+                                    <section className="farmgate-login-panel farmgate-registration-panel" aria-labelledby="auth-title">
+                                        <FarmgateBrand />
+                                        <div className="farmgate-login-heading">
+                                            <h1 id="auth-title">Join the marketplace</h1>
+                                            <p>Create your Farmgate account to get started.</p>
+                                        </div>
+                                        <div className="farmgate-registration-role-select">
+                                            <ValidatedField as="select" label="Account type" value={role} onChange={(value) => setRole(value as 'BUYER' | 'SELLER')}>
+                                                <option value="BUYER">Buyer</option>
+                                                <option value="SELLER">Seller</option>
+                                            </ValidatedField>
+                                        </div>
+                                        {role === 'SELLER' ? <SellerAccountForm
+                                            mode="regular"
+                                            initialName={name}
+                                            initialEmail={email}
+                                            onSuccess={(registeredUser) => {
+                                                setUser(registeredUser);
+                                                setAuthOpen(false);
+                                                showSuccess('Seller account created. Welcome to FARMGATE.');
+                                            }}
+                                        /> : <form ref={authFormRef} className="farmgate-login-form" noValidate onSubmit={submit} aria-busy={loading}>
+                                            <ValidatedField name="name" serverError={authValidation.serverErrors.name} validationTrigger={authSubmitAttempt} label="Name" value={name} onChange={(value) => { authValidation.markFieldChanged('name'); setName(value); setError(null); }} validate={authValidation.validatorFor('name')} />
+                                            <ValidatedField name="phoneNumber" serverError={authValidation.serverErrors.phoneNumber} validationTrigger={authSubmitAttempt} label="Phone number" type="tel" value={phoneNumber} onChange={updateSellerRegistrationPhoneNumber} validate={authValidation.validatorFor('phoneNumber')} />
+                                            <ValidatedField name="email" serverError={authValidation.serverErrors.email} validationTrigger={authSubmitAttempt} label="Email" type="email" value={email} onChange={(value) => { authValidation.markFieldChanged('email'); setEmail(value); setError(null); }} validate={authValidation.validatorFor('email')} />
+                                            <ValidatedField name="password" serverError={authValidation.serverErrors.password} validationTrigger={authSubmitAttempt} label="Password" type="password" value={password} onChange={(value) => { authValidation.markFieldChanged('password'); setPassword(value); setError(null); }} validate={authValidation.validatorFor('password')} minLength={passwordPolicy.minimumLength} />
+                                            <ValidatedField name="passwordConfirmation" serverError={authValidation.serverErrors.passwordConfirmation} validationTrigger={authSubmitAttempt} label="Confirm password" type="password" value={passwordConfirmation} onChange={(value) => { authValidation.markFieldChanged('passwordConfirmation'); setPasswordConfirmation(value); setError(null); }} validate={authValidation.validatorFor('passwordConfirmation')} minLength={passwordPolicy.minimumLength} />
+                                            {passwordPolicy.loadError && <p className="error" role="status">Current password requirements could not be loaded. The server will still validate your password.</p>}
+                                            {(authValidation.formError || error) && <p className="error" role="alert">{authValidation.formError || error}</p>}
+                                            <button className="farmgate-login-submit" type="submit" disabled={loading}>
+                                                <span>{loading ? 'Working...' : 'Create account'}</span>
+                                                <span aria-hidden="true">↗</span>
+                                            </button>
+                                        </form>}
+                                        <p className="farmgate-login-create">Already have an account? <button type="button" onClick={() => changeAuthMode('login')}>Log in</button></p>
+                                        <p className="rider-registration-link">Applying as a rider? <a href="/rider/register">Start rider registration</a></p>
+                                        <button type="button" className="farmgate-login-back" onClick={() => { setAuthOpen(false); navigateMarketplace('all'); }}>
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 19-7-7 7-7" /><path d="M5 12h14" /></svg>
+                                            Back to marketplace
+                                        </button>
+                                        <FarmgateHelpLegal onNavigate={() => setAuthOpen(false)} />
+                                    </section>
+                                </div>
+                                <FarmgatePageBottomLegal onNavigate={() => setAuthOpen(false)} />
+                            </>
+                        )}
                     </section>
                 </div>
             )}
@@ -1720,6 +1952,28 @@ window.__FARMGATE_ROOT__ = root;
 
 function FarmgateRoot() {
     const [hash, setHash] = React.useState(window.location.hash);
+
+    React.useEffect(() => {
+        if (!installedPwa) return undefined;
+
+        function handlePwaContextMenu(event: MouseEvent): void {
+            const target = event.target;
+            if (!(target instanceof Element)) return;
+
+            if (target.closest(
+                'input, textarea, ' +
+                '[contenteditable]:not([contenteditable="false"]), ' +
+                '.allow-text-selection, .allow-context-menu',
+            )) {
+                return;
+            }
+
+            event.preventDefault();
+        }
+
+        document.addEventListener('contextmenu', handlePwaContextMenu);
+        return () => document.removeEventListener('contextmenu', handlePwaContextMenu);
+    }, []);
 
     React.useEffect(() => {
         let lastUnhandledErrorAt = 0;
@@ -1788,13 +2042,15 @@ function FarmgateRoot() {
     const reference = orderReferenceFromHash(hash);
     const resetPasswordPage = hash.startsWith('#reset-password');
     const forgotPasswordPage = hash === '#forgot-password';
+    const loginPage = hash === '#login';
+    const legalPage = farmgateLegalPageFromHash(hash);
     return <>
         <RequestProgress />
         {resetPasswordPage
             ? <PasswordResetPage hash={hash} />
             : reference
                 ? <OrderVerificationPage reference={reference} />
-                : <FarmgateApp initialAuthView={forgotPasswordPage ? 'forgot' : 'credentials'} />}
+                : <FarmgateApp initialAuthView={forgotPasswordPage ? 'forgot' : 'credentials'} legalPage={legalPage} openLoginPage={loginPage} />}
     </>;
 }
 

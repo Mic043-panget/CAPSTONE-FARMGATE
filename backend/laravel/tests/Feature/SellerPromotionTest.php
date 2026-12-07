@@ -135,6 +135,7 @@ class SellerPromotionTest extends TestCase
         ])->assertOk()->assertJsonPath('subtotal', '169.50');
 
         $checkout = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-seller-promo-001',
             'items' => [['cart_item_id' => $cartItemId, 'quantity' => 2]],
             'delivery_method' => 'SELF_PICKUP',
         ])->assertOk()->assertJsonPath('order.subtotal_amount', '169.50');

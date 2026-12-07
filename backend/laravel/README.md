@@ -63,19 +63,9 @@ https://farmgates.site/api/auth/google/callback
 https://www.farmgates.site/api/auth/google/callback
 ```
 
-## PayMongo payments
+## Seller QR payments
 
-In PayMongo, use your test-mode secret key while developing and set it in the Laravel backend's `.env`. Never expose the secret key in the React app or commit it.
-
-```dotenv
-PAYMONGO_SECRET_KEY=sk_test_your_secret_key
-PAYMONGO_WEBHOOK_SECRET=your_webhook_signing_secret
-FRONTEND_URL=http://127.0.0.1:5173
-```
-
-Create a webhook in the PayMongo dashboard targeting `https://your-public-backend-host/api/payments/paymongo/webhook`. For local testing, expose the Laravel backend through an HTTPS tunnel and use that tunnel URL. Subscribe to `checkout_session.payment.paid`, `checkout_session.payment.failed`, and `checkout_session.expired`. Copy the webhook's signing secret to `PAYMONGO_WEBHOOK_SECRET`; this is separate from the API secret key. Keep both keys private.
-
-After changing `.env`, run `php artisan config:clear` from `backend/laravel`. Make a test checkout from the React app using GCash or card, complete it with PayMongo's test credentials, and verify the order becomes paid after the webhook arrives. Do not use live keys until test checkout and webhook delivery are confirmed. Online payment is unavailable until `PAYMONGO_SECRET_KEY` is configured.
+Cash on delivery is always available. Sellers may upload their own GCash or wallet QR Ph code and explicitly enable either option for new orders. Buyers transfer funds directly to the seller and upload proof to the order; the seller must confirm receipt in their wallet before the order can proceed. Farmgate does not process or automatically verify these transfers. Never upload a bank receiving QR or enable a wallet method without its corresponding seller-owned QR.
 
 ## Firebase Cloud Messaging web push
 
@@ -212,7 +202,7 @@ Run `php artisan migrate` when deploying seller promotions. Sellers can prepare 
 
 ## Standard Delivery Rider Offers
 
-Standard-delivery orders create a delivery record at checkout. Cash-on-delivery orders are offered to the nearest eligible rider after checkout commits; online-payment orders wait for PayMongo's paid webhook. One rider gets the first offer for up to eight hours. If it expires, the system offers the delivery to other currently available, verified riders. The first successful acceptance claims the delivery in a database transaction; competing offers are revoked.
+Standard-delivery orders create a delivery record at checkout. Cash-on-delivery orders are offered to the nearest eligible rider after checkout commits; seller QR orders wait until the seller confirms payment. One rider gets the first offer for up to eight hours. If it expires, the system offers the delivery to other currently available, verified riders. The first successful acceptance claims the delivery in a database transaction; competing offers are revoked.
 
 Rider workspaces refresh available offers every ten seconds. Laravel's scheduler also processes waiting and expired offers. Run it continuously during local development:
 

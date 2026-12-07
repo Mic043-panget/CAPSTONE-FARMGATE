@@ -16,7 +16,6 @@ use App\Models\User;
 use App\Services\RiderAssignmentService;
 use App\Services\SystemSettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
@@ -346,10 +345,8 @@ class RiderAssignmentTest extends TestCase
         }
     }
 
-    public function test_unsupported_paymongo_checkout_failure_event_does_not_change_pending_order(): void
+    public function test_removed_payment_webhook_route_cannot_change_legacy_pending_order(): void
     {
-        Config::set('services.paymongo.webhook_secret', 'test-webhook-secret');
-        Config::set('services.paymongo.secret_key', 'sk_test_example');
         $buyer = User::factory()->create(['role' => Role::BUYER]);
         $seller = User::factory()->create(['role' => Role::SELLER]);
         $rider = User::factory()->create(['role' => Role::RIDER]);
@@ -360,9 +357,9 @@ class RiderAssignmentTest extends TestCase
             'delivery_method' => 'STANDARD_DELIVERY',
             'payment_method' => 'GCASH',
             'payment_status' => 'PENDING',
-            'paymongo_checkout_session_id' => 'cs_failed_order',
             'total_amount' => 100,
         ]);
+        $order->forceFill(['paymongo_checkout_session_id' => 'legacy-checkout-session'])->save();
         $delivery = Delivery::create([
             'order_id' => $order->id,
             'status' => DeliveryStatus::RIDER_OFFERED,
@@ -375,42 +372,12 @@ class RiderAssignmentTest extends TestCase
             'distance_km' => 1,
             'expires_at' => now()->addMinutes(10),
         ]);
-        $payload = json_encode([
-            'data' => [
-                'id' => 'evt_failed_test',
-                'type' => 'event',
-                'attributes' => [
-                    'type' => 'checkout_session.payment.failed',
-                    'livemode' => false,
-                    'data' => [
-                        'id' => 'cs_failed_order',
-                        'type' => 'checkout_session',
-                    ],
-                ],
-            ],
-        ], JSON_THROW_ON_ERROR);
-        $timestamp = (string) time();
-        $signature = hash_hmac('sha256', $timestamp.'.'.$payload, 'test-webhook-secret');
-        $sendWebhook = fn () => $this->call(
-            'POST',
-            '/api/payments/paymongo/webhook',
-            [],
-            [],
-            [],
-            [
-                'HTTP_PAYMONGO_SIGNATURE' => 't='.$timestamp.',te='.$signature,
-                'CONTENT_TYPE' => 'application/json',
-            ],
-            $payload,
-        );
-
-        $sendWebhook()->assertOk()->assertJsonPath('message', 'Webhook event ignored.');
+        $this->postJson('/api/payments/paymongo/webhook', [])->assertNotFound();
         $this->assertSame(OrderStatus::PENDING_CONFIRMATION, $order->fresh()->status);
         $this->assertSame('PENDING', $order->fresh()->payment_status);
         $this->assertSame(DeliveryStatus::RIDER_OFFERED, $delivery->fresh()->status);
         $this->assertSame('OPEN', $offer->fresh()->status);
-
-        $sendWebhook()->assertOk()->assertJsonPath('message', 'Webhook event ignored.');
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'paymongo_checkout_session_id' => 'legacy-checkout-session']);
         $this->assertSame(0, $order->statusHistory()->count());
         $this->assertSame(0, $order->emailDeliveries()->count());
         $this->assertSame(0, $buyer->notifications()->where('data->order_id', $order->id)->count());

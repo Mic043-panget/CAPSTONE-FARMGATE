@@ -1,5 +1,6 @@
 import React from 'react';
 import { NavigationBadge, navigationBadgeLabel } from '../../shared/components/NavigationBadge';
+import { AccountSwitcher, type SwitchableRole } from './AccountSwitcher';
 
 type WorkspaceRole = 'admin' | 'seller' | 'rider';
 
@@ -108,19 +109,27 @@ type WorkspaceAccountControlProps = {
     userName: string;
     profilePhotoUrl?: string | null;
     onOpenAccount: () => void;
+    onSwitchAccount?: (role: SwitchableRole) => Promise<void>;
 };
 
-export function WorkspaceAccountControl({ role, userName, profilePhotoUrl, onOpenAccount }: WorkspaceAccountControlProps) {
+export function WorkspaceAccountControl({ role, userName, profilePhotoUrl, onOpenAccount, onSwitchAccount }: WorkspaceAccountControlProps) {
     const initials = userName.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase() || role.charAt(0).toUpperCase();
 
-    return <button className="role-header-account" type="button" aria-label={`Open ${role} account settings`} title={`${userName} · account settings`} onClick={onOpenAccount}>
-        {profilePhotoUrl
-            ? <img className="role-header-avatar" src={profilePhotoUrl} alt="" />
-            : <span className="role-header-avatar role-header-avatar-initials" aria-hidden="true">{initials}</span>}
-        <span className="role-header-account-copy"><strong>{userName}</strong><small>Account settings</small></span>
-        <svg className="role-header-account-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
-            <path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" stroke="currentColor" strokeWidth="1.7" />
-            <path d="m19.4 15 .1.1a1.8 1.8 0 1 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .9v.2a1.8 1.8 0 1 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.9l-.1.1a1.8 1.8 0 1 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.9-3H3.7a1.8 1.8 0 1 1 0-3.6h.2a1.8 1.8 0 0 0 .9-3l-.1-.1a1.8 1.8 0 1 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.9v-.2a1.8 1.8 0 1 1 3.6 0v.2a1.8 1.8 0 0 0 3 .9l.1-.1a1.8 1.8 0 1 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .9 3h.2a1.8 1.8 0 1 1 0 3.6h-.2a1.8 1.8 0 0 0-.9 3Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-        </svg>
-    </button>;
+    return <div className="role-header-account-actions">
+        <button className="role-header-account" type="button" aria-label={`Open ${role} account settings`} title={`${userName} · account settings`} onClick={onOpenAccount}>
+            {profilePhotoUrl
+                ? <img className="role-header-avatar" src={profilePhotoUrl} alt="" />
+                : <span className="role-header-avatar role-header-avatar-initials" aria-hidden="true">{initials}</span>}
+            <span className="role-header-account-copy"><strong>{userName}</strong><small>Account settings</small></span>
+            <svg className="role-header-account-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                <path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" stroke="currentColor" strokeWidth="1.7" />
+                <path d="m19.4 15 .1.1a1.8 1.8 0 1 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .9v.2a1.8 1.8 0 1 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.9l-.1.1a1.8 1.8 0 1 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.9-3H3.7a1.8 1.8 0 1 1 0-3.6h.2a1.8 1.8 0 0 0 .9-3l-.1-.1a1.8 1.8 0 1 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.9v-.2a1.8 1.8 0 1 1 3.6 0v.2a1.8 1.8 0 0 0 3 .9l.1-.1a1.8 1.8 0 1 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .9 3h.2a1.8 1.8 0 1 1 0 3.6h-.2a1.8 1.8 0 0 0-.9 3Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+            </svg>
+        </button>
+        {onSwitchAccount && role !== 'admin' && <AccountSwitcher
+            currentRole={role.toUpperCase() as SwitchableRole}
+            onSwitchAccount={onSwitchAccount}
+            className="role-header-switch-account"
+        />}
+    </div>;
 }

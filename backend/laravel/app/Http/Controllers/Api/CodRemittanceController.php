@@ -9,13 +9,13 @@ use App\Models\CodReceivingMethod;
 use App\Models\CodRemittance;
 use App\Models\Delivery;
 use App\Models\Order;
+use App\Models\SellerCashCollection;
 use App\Models\SellerPayout;
 use App\Models\SellerPayoutDestination;
 use App\Models\SellerPayoutPolicy;
 use App\Rules\ValidFarmgateImage;
 use App\Services\CodRemittanceService;
 use App\Services\ImageUploadService;
-use App\Services\PaymentProviderReadinessService;
 use App\Services\SellerPayoutPolicyService;
 use App\Services\SystemSettingsService;
 use App\Support\FarmgateImage;
@@ -110,11 +110,11 @@ class CodRemittanceController extends Controller
     {
         abort_unless($request->user()?->role === Role::RIDER, 403);
         $data = $request->validate([
-            'method_type' => ['required', Rule::in(['CASH_HANDOVER', 'BANK_TRANSFER', 'BANK_QR', 'PAYMONGO_QR'])],
+            'method_type' => ['required', Rule::in(['CASH_HANDOVER', 'BANK_TRANSFER', 'BANK_QR'])],
             'receiver_name' => ['required_if:method_type,CASH_HANDOVER', 'prohibited_unless:method_type,CASH_HANDOVER', 'nullable', 'string', 'min:2', 'max:120'],
-            'receiving_method_id' => ['required_if:method_type,BANK_TRANSFER,BANK_QR,PAYMONGO_QR', 'prohibited_unless:method_type,BANK_TRANSFER,BANK_QR,PAYMONGO_QR', 'nullable', 'integer', 'min:1'],
-            'transaction_reference' => ['required_if:method_type,BANK_TRANSFER,BANK_QR,PAYMONGO_QR', 'prohibited_unless:method_type,BANK_TRANSFER,BANK_QR,PAYMONGO_QR', 'nullable', 'string', 'min:4', 'max:120', 'regex:/^[A-Za-z0-9._:-]+$/'],
-            'proof' => ['required_if:method_type,BANK_TRANSFER,BANK_QR,PAYMONGO_QR', 'nullable', 'file', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240', new ValidFarmgateImage],
+            'receiving_method_id' => ['required_if:method_type,BANK_TRANSFER,BANK_QR', 'prohibited_unless:method_type,BANK_TRANSFER,BANK_QR', 'nullable', 'integer', 'min:1'],
+            'transaction_reference' => ['required_if:method_type,BANK_TRANSFER,BANK_QR', 'prohibited_unless:method_type,BANK_TRANSFER,BANK_QR', 'nullable', 'string', 'min:4', 'max:120', 'regex:/^[A-Za-z0-9._:-]+$/'],
+            'proof' => ['required_if:method_type,BANK_TRANSFER,BANK_QR', 'nullable', 'file', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240', new ValidFarmgateImage],
         ]);
         $method = filled($data['receiving_method_id'] ?? null)
             ? CodReceivingMethod::query()->whereKey($data['receiving_method_id'])->where('status', 'ACTIVE')->firstOrFail()
@@ -172,7 +172,7 @@ class CodRemittanceController extends Controller
         $data = $request->validate([
             'search' => ['nullable', 'string', 'max:120'],
             'status' => ['nullable', Rule::in(['SUBMITTED', 'DISPUTED', 'RECONCILED'])],
-            'method' => ['nullable', Rule::in(['CASH_HANDOVER', 'BANK_TRANSFER', 'BANK_QR', 'PAYMONGO_QR'])],
+            'method' => ['nullable', Rule::in(['CASH_HANDOVER', 'BANK_TRANSFER', 'BANK_QR'])],
             'sort' => ['nullable', Rule::in(['newest', 'oldest', 'amount_desc', 'amount_asc', 'reference_asc', 'reference_desc'])],
             'per_page' => ['nullable', 'integer', 'min:5', 'max:50'],
         ]);
@@ -184,7 +184,7 @@ class CodRemittanceController extends Controller
         }
         if (filled($data['method'] ?? null)) {
             if ($data['method'] === 'BANK_QR') {
-                $query->whereIn('method_type', ['BANK_QR', 'PAYMONGO_QR']);
+                $query->where('method_type', 'BANK_QR');
             } else {
                 $query->where('method_type', $data['method']);
             }
@@ -288,7 +288,6 @@ class CodRemittanceController extends Controller
         Request $request,
         SystemSettingsService $settings,
         SellerPayoutPolicyService $policies,
-        PaymentProviderReadinessService $providers,
     ): JsonResponse {
         $this->admin($request);
 
@@ -296,8 +295,9 @@ class CodRemittanceController extends Controller
         $confirmed = CodRemittance::query()->where('status', 'RECONCILED');
         $pendingPayouts = SellerPayout::query()->whereIn('status', ['PENDING_SETUP', 'PENDING', 'PROCESSING', 'FAILED']);
         $recordedPayouts = SellerPayout::query()->whereIn('status', ['PAID', 'RETURNED', 'DISPUTED']);
+        $directSellerCollections = SellerCashCollection::query()
+            ->where('settlement_status', 'DIRECT_SELLER_COLLECTION_REQUIRES_REVIEW');
         $effectivePolicy = $policies->effective();
-        $paymongo = $providers->paymongo();
         $verifiedDestinations = SellerPayoutDestination::query()->where('status', 'VERIFIED')->count();
         $payoutPrerequisites = [];
         if (! $effectivePolicy) {
@@ -324,12 +324,13 @@ class CodRemittanceController extends Controller
                 'count' => (clone $recordedPayouts)->count(),
                 'amount_cents' => (int) (clone $recordedPayouts)->sum('amount_cents'),
             ],
+            'direct_seller_cash_collections_awaiting_review' => [
+                'count' => (clone $directSellerCollections)->count(),
+                'amount_cents' => (int) (clone $directSellerCollections)->sum('amount_cents'),
+            ],
             'receiving_methods' => [
                 'active_bank' => CodReceivingMethod::query()->where('status', 'ACTIVE')->where('method_type', 'BANK_TRANSFER')->count(),
-                'active_qr' => CodReceivingMethod::query()->where('status', 'ACTIVE')->where('method_type', 'BANK_QR')->count()
-                    + ($paymongo['qr_receiving_ready']
-                        ? CodReceivingMethod::query()->where('status', 'ACTIVE')->where('method_type', 'PAYMONGO_QR')->count()
-                        : 0),
+                'active_qr' => CodReceivingMethod::query()->where('status', 'ACTIVE')->where('method_type', 'BANK_QR')->count(),
                 'pending_verification' => CodReceivingMethod::query()->where('status', 'PENDING_VERIFICATION')->count(),
             ],
             'seller_destinations' => [
@@ -337,10 +338,6 @@ class CodRemittanceController extends Controller
                 'pending_verification' => SellerPayoutDestination::query()->where('status', 'PENDING_VERIFICATION')->count(),
             ],
             'manual_seller_payouts_enabled' => $settings->getBoolean('manual_seller_payouts_enabled'),
-            'payment_providers' => [
-                'paymongo' => $paymongo,
-            ],
-            'paymongo_payouts_enabled' => $paymongo['seller_payouts_enabled'],
             'seller_payout_policy' => [
                 'effective_policy_id' => $effectivePolicy?->id,
                 'effective_version' => $effectivePolicy?->version,

@@ -2,9 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Enums\Role;
 use App\Models\AuditLog;
 use App\Models\User;
-use App\Enums\Role;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -33,9 +33,29 @@ class AuditLogTest extends TestCase
     {
         $buyer = User::factory()->create();
         $admin = User::factory()->create(['role' => Role::ADMIN]);
+        $older = AuditLog::create([
+            'user_id' => $buyer->id,
+            'action' => 'audit-sort-fixture-older',
+            'method' => 'GET',
+            'route' => 'audit-sort-fixture/older',
+            'status_code' => 200,
+        ]);
+        $older->forceFill(['created_at' => '2026-01-01 10:00:00'])->saveQuietly();
+        $newer = AuditLog::create([
+            'user_id' => $buyer->id,
+            'action' => 'audit-sort-fixture-newer',
+            'method' => 'GET',
+            'route' => 'audit-sort-fixture/newer',
+            'status_code' => 200,
+        ]);
+        $newer->forceFill(['created_at' => '2026-01-02 10:00:00'])->saveQuietly();
 
         $this->actingAs($buyer)->getJson('/api/admin/audit-logs')->assertForbidden();
-        $this->actingAs($admin)->getJson('/api/admin/audit-logs')->assertOk();
+        $this->actingAs($admin)
+            ->getJson('/api/admin/audit-logs?search=audit-sort-fixture&role=&database_action=&date_from=&date_to=&page=1&per_page=25&sort=created_at&direction=desc')
+            ->assertOk()
+            ->assertJsonPath('audit_logs.data.0.id', $newer->id)
+            ->assertJsonPath('audit_logs.data.1.id', $older->id);
         $this->assertDatabaseHas('audit_logs', [
             'user_id' => $buyer->id,
             'action' => 'GET api/admin/audit-logs',

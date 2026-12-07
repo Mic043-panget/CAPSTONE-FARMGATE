@@ -1,0 +1,30 @@
+.seller-opening-hours legend {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.75rem;
+    justify-content: space-between;
+}
+
+.seller-opening-hours-toggle {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    color: var(--accent);
+    cursor: pointer;
+    display: inline-flex;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 700;
+    min-height: 2.5rem;
+    padding: 0.25rem 0.35rem;
+}
+
+.seller-opening-hours-toggle:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.seller-opening-hours[data-collapsed='true'] > :not(legend) {
+    display: none !important;
+}

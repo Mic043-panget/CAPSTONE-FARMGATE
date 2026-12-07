@@ -155,10 +155,11 @@ class NotificationDispatchService
             'chat_message' => 'chat_notifications',
             'calendar_event' => 'event_notifications',
             'promotion_changed' => 'event_notifications',
+            'shop_announcement' => 'shop_announcement_notifications',
             'order_update_requested' => 'order_notifications',
             default => null,
         };
-        if ($preference !== null && ! $recipient->accountPreferenceEnabled($preference)) {
+        if ($preference !== null && ! $recipient->accountPreferenceEnabled($preference, $preference !== 'shop_announcement_notifications')) {
             return 'skipped';
         }
 
@@ -188,10 +189,11 @@ class NotificationDispatchService
         $preference = match ($type) {
             'chat_message' => 'chat_notifications',
             'calendar_event', 'promotion_changed' => 'event_notifications',
+            'shop_announcement' => 'shop_announcement_notifications',
             'order_update_requested' => 'order_notifications',
             default => null,
         };
-        if ($preference !== null && ! $recipient->accountPreferenceEnabled($preference)) {
+        if ($preference !== null && ! $recipient->accountPreferenceEnabled($preference, $preference !== 'shop_announcement_notifications')) {
             return 'skipped';
         }
         if (! FirebaseCloudMessagingSender::isConfigured() && ! WebPushNotificationSender::isConfigured()) {

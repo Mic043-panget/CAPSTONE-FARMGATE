@@ -2,8 +2,8 @@
 
 namespace App\Http\Controllers\Api\Seller;
 
-use App\Enums\Role;
 use App\Enums\ReviewStatus;
+use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Models\Review;
 use App\Models\ReviewReport;
@@ -40,7 +40,7 @@ class ReviewController extends Controller
                     ->orWhere(function (Builder $hidden) use ($request): void {
                         $hidden->where('status', ReviewStatus::HIDDEN)
                             ->whereHas('reports', fn (Builder $reports) => $reports
-                            ->where('reporter_id', $request->user()->id));
+                                ->where('reporter_id', $request->user()->id));
                     });
             })
             ->latest()
@@ -50,7 +50,14 @@ class ReviewController extends Controller
             $review->makeHidden('reports');
         });
 
-        return response()->json(['reviews' => $reviews]);
+        return response()->json([
+            'review_total' => $reviews->total(),
+            'rating_average' => round((float) (Review::query()
+                ->where('seller_id', $request->user()->id)
+                ->where('status', ReviewStatus::PUBLISHED)
+                ->avg('rating') ?? 0), 1),
+            'reviews' => $reviews,
+        ]);
     }
 
     public function report(Request $request, Review $review): JsonResponse

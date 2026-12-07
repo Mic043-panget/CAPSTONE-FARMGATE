@@ -22,6 +22,8 @@ type AppNotification = {
         delivery_id?: number | string;
         event_id?: number | string;
         promotion_id?: number | string;
+        announcement_id?: number | string;
+        seller_id?: number | string;
         case_type?: string;
         case_reference?: string;
         review_reference?: string;
@@ -35,6 +37,7 @@ type AppNotification = {
         title?: string;
         action?: string;
         buyer_name?: string;
+        seller_name?: string;
         reason?: string | null;
         message?: string;
         listing_name?: string;
@@ -186,6 +189,9 @@ function notificationContent(notification: AppNotification, role: 'BUYER' | 'SEL
     }
     if (notification.data.type === 'promotion_changed') {
         return { title: notification.data.title ?? 'Promotion update', message: notification.data.message ?? 'A Farmgate promotion has changed.' };
+    }
+    if (notification.data.type === 'shop_announcement') {
+        return { title: `${notification.data.seller_name ?? 'Shop'} announcement`, message: notification.data.message ?? notification.data.title ?? 'A shop you follow shared an update.' };
     }
     if (notification.data.type === 'order_status_changed') {
         const orderReference = notification.data.order_reference ? ` ${notification.data.order_reference}` : '';
@@ -447,6 +453,7 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
         order_notifications: true,
         chat_notifications: true,
         event_notifications: true,
+        shop_announcement_notifications: false,
     });
     const seenNotificationIds = React.useRef(new Set<string>());
     const notificationLinkHandled = React.useRef(false);
@@ -610,16 +617,19 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
                         const calendarUpdate = notification.data.type === 'calendar_event'
                             && ['approved', 'cancelled', 'upcoming'].includes(notification.data.action ?? '');
                         const promotionUpdate = notification.data.type === 'promotion_changed';
+                        const shopAnnouncement = notification.data.type === 'shop_announcement';
                         const preferenceEnabled = notification.data.type === 'chat_message'
                             ? notificationPreferences.chat_notifications
                             : notification.data.type === 'calendar_event'
                                 ? notificationPreferences.event_notifications
+                                : notification.data.type === 'shop_announcement'
+                                    ? notificationPreferences.shop_announcement_notifications
                                 : notificationPreferences.order_notifications;
                         if (pushSubscribed
                             || browserPermission !== 'granted'
                             || window.Notification.permission !== 'granted'
                             || !preferenceEnabled
-                            || (!criticalOrderUpdate && !humanAttention && !calendarUpdate && !promotionUpdate)) continue;
+                            || (!criticalOrderUpdate && !humanAttention && !calendarUpdate && !promotionUpdate && !shopAnnouncement)) continue;
                         const content = notificationContent(notification, role);
                         const alert = new window.Notification(content.title, { body: content.message, tag: notification.id });
                         alert.onclick = () => {
@@ -639,9 +649,9 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
         }, 30000);
 
         return () => window.clearInterval(timer);
-    }, [browserPermission, notificationPreferences.chat_notifications, notificationPreferences.event_notifications, notificationPreferences.order_notifications, onNotificationsRead, onOpenConversation, onOpenOrder, pushSubscribed, role]);
+    }, [browserPermission, notificationPreferences.chat_notifications, notificationPreferences.event_notifications, notificationPreferences.order_notifications, notificationPreferences.shop_announcement_notifications, onNotificationsRead, onOpenConversation, onOpenOrder, pushSubscribed, role]);
 
-    async function markAllAsRead(): Promise<void> {
+    const markAllAsRead = React.useCallback(async (): Promise<void> => {
         if (bulkReadBusy || bulkReadCount === 0) return;
         setBulkReadBusy(true);
         setReadError('');
@@ -675,7 +685,7 @@ export function NotificationsPage({ onOpenOrder, onOpenConversation, onOpenCase,
         } finally {
             setBulkReadBusy(false);
         }
-    }
+    }, [bulkReadBusy, bulkReadCount, onNotificationsRead]);
 
     async function acknowledgeNotification(notification: AppNotification): Promise<void> {
         setReadError('');

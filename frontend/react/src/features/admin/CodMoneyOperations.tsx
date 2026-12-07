@@ -14,6 +14,18 @@ type Summary = {
     confirmed_cod_received: SummaryMetric;
     seller_payouts_pending: SummaryMetric;
     recorded_payouts: SummaryMetric;
+    direct_seller_cash_collections_awaiting_review: SummaryMetric;
+};
+type DirectSellerCollection = {
+    id: number;
+    reference: string;
+    delivery_method: string;
+    amount_cents: number;
+    settlement_status: string;
+    collected_at: string;
+    order?: { order_reference: string; status: string; payment_status: string; delivery_method: string; total_amount: string | number; buyer?: { name: string } } | null;
+    seller?: { name: string } | null;
+    recorded_by?: { name: string } | null;
 };
 type Remittance = {
     id: number;
@@ -100,6 +112,7 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
     const [remittances, setRemittances] = React.useState<Page<Remittance> | null>(null);
     const [payoutQueue, setPayoutQueue] = React.useState<Page<Payout> | null>(null);
     const [recordedPayouts, setRecordedPayouts] = React.useState<Page<Payout> | null>(null);
+    const [directSellerCollections, setDirectSellerCollections] = React.useState<Page<DirectSellerCollection> | null>(null);
     const [searchInput, setSearchInput] = React.useState('');
     const [search, setSearch] = React.useState('');
     const [remittanceStatus, setRemittanceStatus] = React.useState('');
@@ -111,6 +124,7 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
     const [remittancePage, setRemittancePage] = React.useState(1);
     const [queuePage, setQueuePage] = React.useState(1);
     const [recordedPage, setRecordedPage] = React.useState(1);
+    const [directSellerCollectionsPage, setDirectSellerCollectionsPage] = React.useState(1);
     const [expandedRemittance, setExpandedRemittance] = React.useState<number | null>(null);
     const [receivedAmounts, setReceivedAmounts] = React.useState<Record<number, string>>({});
     const [reasons, setReasons] = React.useState<Record<number, string>>({});
@@ -129,6 +143,7 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
             setRemittancePage(1);
             setQueuePage(1);
             setRecordedPage(1);
+            setDirectSellerCollectionsPage(1);
         }, 250);
         return () => window.clearTimeout(timer);
     }, [searchInput]);
@@ -137,7 +152,7 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
         setLoadError('');
         setRefreshing(true);
         try {
-            const [summaryResponse, remittanceResponse, queueResponse, recordedResponse, settingsResponse] = await Promise.all([
+            const [summaryResponse, remittanceResponse, queueResponse, recordedResponse, settingsResponse, directCashResponse] = await Promise.all([
                 api.get<Summary>('/api/admin/cod/summary'),
                 api.get<{ remittances: Page<Remittance> }>('/api/admin/cod/remittances', {
                     params: pageQuery(remittancePage, search, { status: remittanceStatus, method: remittanceMethod, sort: remittanceSort }),
@@ -149,11 +164,15 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
                     params: pageQuery(recordedPage, search, { group: 'recorded', status: recordedStatus, sort: payoutSort }),
                 }),
                 api.get<{ settings: Record<string, unknown> }>('/api/admin/settings'),
+                api.get<{ seller_cash_collections: Page<DirectSellerCollection> }>('/api/admin/seller-cash-collections', {
+                    params: pageQuery(directSellerCollectionsPage, search, {}),
+                }),
             ]);
             setSummary(summaryResponse.data);
             setRemittances(remittanceResponse.data.remittances);
             setPayoutQueue(queueResponse.data.payouts);
             setRecordedPayouts(recordedResponse.data.payouts);
+            setDirectSellerCollections(directCashResponse.data.seller_cash_collections);
             setPayoutsEnabled(Boolean(settingsResponse.data.settings.manual_seller_payouts_enabled));
         } catch (requestError: any) {
             setLoadError(requestError.userMessage ?? requestError.response?.data?.message ?? 'Payments records could not be loaded.');
@@ -161,7 +180,7 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
             setLoading(false);
             setRefreshing(false);
         }
-    }, [payoutQueueStatus, payoutSort, queuePage, recordedPage, recordedStatus, remittanceMethod, remittancePage, remittanceSort, remittanceStatus, search]);
+    }, [directSellerCollectionsPage, payoutQueueStatus, payoutSort, queuePage, recordedPage, recordedStatus, remittanceMethod, remittancePage, remittanceSort, remittanceStatus, search]);
 
     React.useEffect(() => { void refresh(); }, [refresh]);
 
@@ -269,7 +288,7 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
         </div>
         <details className="payments-how-it-works">
             <summary>How COD payments work</summary>
-            <p>Riders report cash collected and submit remittance proof. Proof is evidence, not receipt confirmation. Admins must verify actual receipt before buyer COD payment becomes paid; a separate seller payout is then created from the order’s snapshotted fee. Farmgate does not initiate PayMongo or bank payouts.</p>
+            <p>Riders report cash collected and submit remittance proof. Proof is evidence, not receipt confirmation. Admins must verify actual receipt before buyer COD payment becomes paid; a separate seller payout is then created from the order’s snapshotted fee. Farmgate does not initiate bank payouts.</p>
         </details>
 
         {success && <p className="payments-success" role="status">{success}</p>}
@@ -281,11 +300,31 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
                 <article className="payments-summary-card"><span>Confirmed COD received</span><strong>{metricLabel(summary?.confirmed_cod_received)}</strong><PaymentSummaryIcon name="received" /></article>
                 <article className="payments-summary-card"><span>Seller payouts pending</span><strong>{metricLabel(summary?.seller_payouts_pending)}</strong><PaymentSummaryIcon name="pending" /></article>
                 <article className="payments-summary-card"><span>Recorded payouts</span><strong>{metricLabel(summary?.recorded_payouts)}</strong><PaymentSummaryIcon name="recorded" /></article>
+                <article className="payments-summary-card"><span>Direct seller cash · review required</span><strong>{metricLabel(summary?.direct_seller_cash_collections_awaiting_review)}</strong><PaymentSummaryIcon name="review" /></article>
             </section>
 
             <div className="payments-global-search cod-search">
                 <label className="payments-search-label">Search payment records<span className="payments-search-control"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" strokeWidth="1.8" /><path d="m16 16 4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg><input type="search" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="Remittance, order, delivery, or seller" /></span></label>
             </div>
+            <section className="payments-list-section" aria-labelledby="direct-seller-cash-title">
+                <div className="payments-section-heading"><div><h3 id="direct-seller-cash-title">Direct seller cash collections</h3><p>Seller-reported cash recorded at pickup or seller delivery.</p></div></div>
+                <p className="payments-evidence-note">These funds are collected directly by sellers, not through rider remittance. Farmgate has no reconciliation or payout action for these records; the settlement status remains “requires review” until an approved policy is implemented.</p>
+                {!directSellerCollections?.data.length ? <div className="payments-empty-state"><strong>No direct seller cash collections match this view.</strong><span>Seller-collected COD records will appear here for audit visibility.</span></div> : <>
+                    <div className="data-table-wrap payments-table-wrap"><table className="data-table payments-table payments-remittance-table">
+                        <thead><tr><th>Collection reference</th><th>Order</th><th>Seller / buyer</th><th>Fulfillment</th><th>Amount</th><th>Settlement status</th><th>Recorded</th></tr></thead>
+                        <tbody>{directSellerCollections.data.map((collection) => <tr className="payments-mobile-card" key={collection.id}>
+                            <td data-label="Collection reference"><strong>{collection.reference}</strong></td>
+                            <td data-label="Order">{collection.order?.order_reference ?? 'Unavailable'}<small>{collection.order?.status?.replaceAll('_', ' ') ?? ''}</small></td>
+                            <td data-label="Seller / buyer">{collection.seller?.name ?? 'Seller unavailable'}<small>Buyer: {collection.order?.buyer?.name ?? 'Unavailable'}</small></td>
+                            <td data-label="Fulfillment">{collection.delivery_method.replaceAll('_', ' ')}</td>
+                            <td data-label="Amount">{amount(collection.amount_cents)}</td>
+                            <td data-label="Settlement status"><span className="status-pill status-pending">Requires review</span></td>
+                            <td data-label="Recorded">{new Date(collection.collected_at).toLocaleString()}<small>By {collection.recorded_by?.name ?? 'Seller'}</small></td>
+                        </tr>)}</tbody>
+                    </table></div>
+                    {directSellerCollections.last_page > 1 && <Pagination page={directSellerCollections.current_page} lastPage={directSellerCollections.last_page} onChange={setDirectSellerCollectionsPage} label="Direct seller cash collection pages" />}
+                </>}
+            </section>
             <section className="payments-list-section" aria-labelledby="payments-remittances-title">
                 <div className="payments-section-heading"><div><h3 id="payments-remittances-title">Rider cash remittances</h3><p>Search and review submitted cash or transfer batches.</p></div></div>
                 <ExpandableFilters className="payments-table-controls" activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(remittanceStatus)) + Number(Boolean(remittanceMethod))} onReset={() => { setSearchInput(''); setSearch(''); setRemittanceStatus(''); setRemittanceMethod(''); setRemittancePage(1); }}>
@@ -304,13 +343,13 @@ export function CodMoneyOperations({ onError, onOpenSettings }: { onError: (mess
                                 <td className="payments-remittance-order" data-label="Order reference">{orders.length ? orders.join(', ') : `${item.collections_count} order(s)`}</td>
                                 <td className="payments-remittance-rider" data-label="Rider">{item.rider?.name ?? 'Rider'}</td>
                                 <td className="payments-remittance-amount" data-label="Amount collected">{amount(item.collections?.reduce((total, collection) => total + collection.collected_amount_cents, 0) ?? item.expected_amount_cents)}</td>
-                                <td className="payments-remittance-method" data-label="Method">{['BANK_QR', 'PAYMONGO_QR'].includes(item.method_type) ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}</td>
+                                <td className="payments-remittance-method" data-label="Method">{item.method_type === 'BANK_QR' ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}</td>
                                 <td className="payments-remittance-submitted" data-label="Submitted">{new Date(item.submitted_at).toLocaleString()}</td>
                                 <td className="payments-card-actions payments-remittance-actions" data-label="Details"><ViewDetailsAction contextLabel={`remittance ${item.reference}`} expanded={expandedRemittance === item.id} controls={`remittance-details-${item.id}`} onClick={() => setExpandedRemittance((current) => current === item.id ? null : item.id)} /></td>
                             </tr>
                             {expandedRemittance === item.id && <tr id={`remittance-details-${item.id}`} className="payments-detail-row"><td colSpan={8}>
                                 <div className="payments-detail-grid">
-                                    <section><h4>Submitted remittance</h4><p>Expected: {amount(item.expected_amount_cents)} · Actually received: {item.received_amount_cents === null ? 'Not confirmed' : amount(item.received_amount_cents)}</p><p>Method: {['BANK_QR', 'PAYMONGO_QR'].includes(item.method_type) ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}{item.receiving_method?.label ? ` · ${item.receiving_method.label}` : ''}</p>{item.receiver_name && <p>Reported receiver: {item.receiver_name}</p>}{item.transaction_reference && <p>Transaction reference: {item.transaction_reference}</p>}{item.evidence_url ? <PrivateFileViewer url={item.evidence_url} fileName={`farmgate-cod-remittance-proof-${item.reference}`} title="COD remittance proof" /> : <p>No remittance proof attached.</p>}<p className="payments-evidence-note">Uploaded proof does not verify that Farmgate received funds.</p></section>
+                                    <section><h4>Submitted remittance</h4><p>Expected: {amount(item.expected_amount_cents)} · Actually received: {item.received_amount_cents === null ? 'Not confirmed' : amount(item.received_amount_cents)}</p><p>Method: {item.method_type === 'BANK_QR' ? 'Online banking QR' : item.method_type.replaceAll('_', ' ')}{item.receiving_method?.label ? ` · ${item.receiving_method.label}` : ''}</p>{item.receiver_name && <p>Reported receiver: {item.receiver_name}</p>}{item.transaction_reference && <p>Transaction reference: {item.transaction_reference}</p>}{item.evidence_url ? <PrivateFileViewer url={item.evidence_url} fileName={`farmgate-cod-remittance-proof-${item.reference}`} title="COD remittance proof" /> : <p>No remittance proof attached.</p>}<p className="payments-evidence-note">Uploaded proof does not verify that Farmgate received funds.</p></section>
                                     <section><h4>Order and delivery context</h4>{item.collections?.map((collection, index) => <article className="payments-context-item" key={`${collection.order?.order_reference ?? 'order'}-${index}`}><strong>{collection.order?.order_reference ?? 'Order reference unavailable'}</strong><span>Delivery: {collection.delivery?.delivery_reference ?? 'Unavailable'} · buyer due {amount(collection.order?.total_amount ? Math.round(Number(collection.order.total_amount) * 100) : collection.expected_amount_cents)}</span><span>Rider collected {amount(collection.collected_amount_cents)} · {collection.status.replaceAll('_', ' ')}</span>{collection.proof_url ? <PrivateFileViewer url={collection.proof_url} fileName={`farmgate-cod-collection-proof-${collection.order?.order_reference ?? item.reference}-${index + 1}`} title="COD collection proof" /> : <span>No collection proof attached</span>}</article>)}</section>
                                     <section><h4>Review history</h4>{item.histories?.length ? item.histories.map((history, index) => <p className="payments-history-entry" key={`${history.action}-${index}`}><strong>{history.action.replaceAll('_', ' ')}</strong> · {history.received_amount_cents === null ? 'No receipt amount recorded' : `${amount(history.received_amount_cents)} received`} · {history.actor?.name ?? 'Admin'} · {new Date(history.created_at).toLocaleString()}<br />{history.reason ?? 'No note'}</p>) : <p>No review actions recorded.</p>}</section>
                                 </div>

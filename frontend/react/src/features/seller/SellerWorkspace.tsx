@@ -21,21 +21,33 @@ import { WorkspaceAccountControl, WorkspaceMobileHeader, WorkspaceNotificationsB
 import { WorkspaceBannerArtwork } from '../shared/WorkspaceBannerArtwork';
 import { RoleMobileBottomNavigation } from '../shared/RoleMobileBottomNavigation';
 import { SellerShopProfileSettings } from './SellerShopProfileSettings';
+import { SellerShopAvailabilitySettings } from './SellerShopAvailabilitySettings';
+import { SellerPaymentSettings } from './SellerPaymentSettings';
+import { SellerShopPreviewDialog } from './SellerShopPreviewDialog';
+import { SellerCenterFeatures } from './SellerCenterFeatures';
+import { type SwitchableRole } from '../shared/AccountSwitcher';
 import { SellerSetupGuide } from './SellerSetupGuide';
 import { hasValidPickupCoordinates, hasValidSavedPickupLocation, type SellerPickupLocation } from './pickupLocation';
 import { SettingsCategoryIcon } from '../shared/SettingsCategoryIcon';
 import { FarmgateBrand } from '../shared/FarmgateBrand';
 import { WorkspaceSidebarIcon } from '../shared/WorkspaceSidebarIcon';
+import { FarmgateHelpLegal, FarmgateLegalInformation, FarmgatePageBottomLegal, type FarmgateLegalPage } from '../shared/FarmgateLegalInformation';
 import { ListingDetails } from '../buyer/ListingDetails';
 import { FileDropzone } from '../../shared/components/FileDropzone';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { compressProfileImage } from '../../shared/imageCompression';
+import { FeatureGuidesSettings, FeatureIntroductionButton, FeatureIntroductionHost } from '../../shared/components/FeatureIntroduction';
+import type { FeatureIntroductionKey } from '../../shared/featureIntroductions';
+import {
+    type SellerCenterSection,
+    type SellerCenterTab,
+    type SellerNavigationBadge,
+    type SellerPage,
+    type SellerSettingsTab,
+} from './sellerNavigation';
 
 const LocationMap = React.lazy(() => import('../../shared/components/LocationMap').then((module) => ({ default: module.LocationMap })));
 
-type SellerPage = 'dashboard' | 'orders' | 'payouts' | 'notifications' | 'listings' | 'listing-detail' | 'inventory' | 'promotions' | 'complaints' | 'reviews' | 'reports' | 'chats' | 'location' | 'account';
-type SellerSettingsTab = 'profile' | 'shop' | 'password' | 'phone' | 'preferences' | 'pickup';
-type SellerNavigationBadge = 'orders' | 'notifications' | 'complaints' | 'chats';
 type SellerAccountPreference = 'order_notifications' | 'chat_notifications' | 'allow_direct_messages';
 type SellerWorkspaceProps = {
     categories: Category[];
@@ -44,6 +56,8 @@ type SellerWorkspaceProps = {
     onError: (message: string) => void;
     onUserUpdated: (user: User) => void;
     onLogout: () => void;
+    onSwitchAccount: (role: SwitchableRole) => Promise<void>;
+    legalPage: FarmgateLegalPage | null;
 };
 
 type SellerSummary = {
@@ -53,9 +67,24 @@ type SellerSummary = {
     completed_orders: number;
     pending_orders: number;
     orders_needing_confirmation: number;
+    orders_to_prepare: number;
     active_listings: number;
     sold_listings: number;
-    recent_orders: { id: number; order_reference: string; status: string; total_amount: string; created_at: string; delivery?: { status: string; has_delivery_proof?: boolean; proof_captured_at?: string | null } | null }[];
+    recent_orders: {
+        id: number;
+        order_reference: string;
+        status: string;
+        total_amount: string;
+        created_at: string;
+        delivery_method?: string | null;
+        delivery?: { status: string; has_delivery_proof?: boolean; proof_captured_at?: string | null } | null;
+        items?: {
+            id: number;
+            quantity: number;
+            pricing_type?: string | null;
+            listing?: { name?: string | null; images?: { url: string; alt_text?: string | null }[] } | null;
+        }[];
+    }[];
 };
 
 type SellerNotification = {
@@ -90,8 +119,18 @@ type SellerPickupProfile = SellerPickupLocation & {
     business_name: string | null;
     phone: string | null;
     address: string | null;
+    seller_delivery_enabled: boolean;
+    pickup_instructions: string | null;
 };
 type SellerListingSummary = { total: number; active: number; pending_review: number; draft: number };
+type SellerShopVisibility = {
+    requires_verification_for_publication: boolean;
+    shop_publicly_visible: boolean;
+    verification_status: string;
+    shop_name?: string | null;
+    shop_image_url?: string | null;
+    verification_rejection_reason?: string | null;
+};
 type ListingSortColumn = 'name' | 'category' | 'price' | 'quantity' | 'status' | 'created_at' | 'updated_at';
 const navigation: { id: SellerPage; label: string; icon: string; badge?: SellerNavigationBadge }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: '◈' },
@@ -100,6 +139,7 @@ const navigation: { id: SellerPage; label: string; icon: string; badge?: SellerN
     { id: 'notifications', label: 'Notifications', icon: '', badge: 'notifications' },
     { id: 'listings', label: 'My listings', icon: '▤' },
     { id: 'promotions', label: 'Promotions', icon: '％' },
+    { id: 'seller-center', label: 'Seller Center', icon: '✦' },
     { id: 'complaints', label: 'Complaints', icon: '!', badge: 'complaints' },
     { id: 'reviews', label: 'Reviews', icon: '★' },
     { id: 'reports', label: 'Reports', icon: '▥' },
@@ -155,22 +195,28 @@ function SellerListingIcon({ name }: { name: SellerListingIconName }) {
     return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>;
 }
 
-export function SellerWorkspace({ categories, error, user, onError, onUserUpdated, onLogout }: SellerWorkspaceProps) {
+export function SellerWorkspace({ categories, error, user, onError, onUserUpdated, onLogout, onSwitchAccount, legalPage }: SellerWorkspaceProps) {
     const initialListingMatch = /^#listing\/(\d+)$/.exec(window.location.hash);
     const initialInventoryMatch = /^#inventory\/([a-f0-9]{64})$/.exec(window.location.hash);
     const [page, setPage] = React.useState<SellerPage>(() => window.location.hash === '#notifications' ? 'notifications' : window.location.hash === '#inventory' || initialInventoryMatch ? 'inventory' : window.location.hash === '#listings' ? 'listings' : initialListingMatch ? 'listing-detail' : 'dashboard');
     const [listingDetailId, setListingDetailId] = React.useState<number | null>(() => initialListingMatch ? Number(initialListingMatch[1]) : null);
     const [inventoryListingKey, setInventoryListingKey] = React.useState<string | null>(() => initialInventoryMatch?.[1] ?? null);
     const [mobileNavOpen, setMobileNavOpen] = useWorkspaceMobileMenu();
+    const [sellerCenterRoute, setSellerCenterRoute] = React.useState<{ tab: SellerCenterTab; section: SellerCenterSection }>({ tab: 'marketing', section: 'followers' });
     const [notificationCaseReference, setNotificationCaseReference] = React.useState<string | null>(null);
     const [notificationOrderId, setNotificationOrderId] = React.useState<number | null>(null);
     const [settingsTab, setSettingsTab] = React.useState<SellerSettingsTab>('profile');
     const [setupRefreshKey, setSetupRefreshKey] = React.useState(0);
     const [setupProgressVisible, setSetupProgressVisible] = React.useState(true);
+    const [orderActionFilter, setOrderActionFilter] = React.useState<'to-confirm' | 'to-prepare' | 'completed' | null>(null);
+    const [complaintCaseTypeFilter, setComplaintCaseTypeFilter] = React.useState<'COMPLAINT' | 'RETURN_REFUND' | null>(null);
     const setupProgressButtonRef = React.useRef<HTMLButtonElement>(null);
     const closeSetupProgress = React.useCallback(() => {
         setSetupProgressVisible(false);
         window.requestAnimationFrame(() => setupProgressButtonRef.current?.focus());
+    }, []);
+    const hideCompletedSetupProgress = React.useCallback((complete: boolean) => {
+        if (complete) setSetupProgressVisible(false);
     }, []);
     const [navigationCounts, setNavigationCounts] = React.useState<Record<SellerNavigationBadge, number>>({
         orders: 0,
@@ -180,6 +226,8 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
     });
     const [reportContext, setReportContext] = React.useState<ChatReportContext | null>(null);
     const [summary, setSummary] = React.useState<SellerSummary | null>(null);
+    const [shopVisibility, setShopVisibility] = React.useState<SellerShopVisibility | null>(null);
+    const [shopPreviewOpen, setShopPreviewOpen] = React.useState(false);
     const [orderUpdateRequests, setOrderUpdateRequests] = React.useState<SellerNotification[]>([]);
     const [listingModerationNotices, setListingModerationNotices] = React.useState<SellerNotification[]>([]);
     const [summaryLoading, setSummaryLoading] = React.useState(false);
@@ -203,6 +251,8 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
     const [notice, setNotice] = React.useState<string | null>(null);
     const [pickupLocation, setPickupLocation] = React.useState<{ latitude: number; longitude: number } | null>(null);
     const [pickupLocationConfirmed, setPickupLocationConfirmed] = React.useState(false);
+    const [sellerDeliveryEnabled, setSellerDeliveryEnabled] = React.useState(false);
+    const [pickupInstructions, setPickupInstructions] = React.useState('');
     const [pickupLocationStatusKnown, setPickupLocationStatusKnown] = React.useState(false);
     const [locationLoading, setLocationLoading] = React.useState(false);
     const [locationLocating, setLocationLocating] = React.useState(false);
@@ -253,7 +303,7 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
         const results = await Promise.allSettled([
             api.get<{ summary: Pick<SellerSummary, 'orders_needing_confirmation'> }>('/api/dashboard/seller'),
             api.get<{ unread_count: number; unread_chat_count: number }>('/api/notifications'),
-            api.get<{ action_required_total: number }>('/api/seller/complaints'),
+            api.get<{ action_required_total: number; return_action_required_total: number }>('/api/seller/complaints'),
         ]);
         const errors: string[] = [];
 
@@ -315,8 +365,12 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
             }
         };
         window.addEventListener('hashchange', handleHashChange);
+        window.addEventListener('popstate', handleHashChange);
 
-        return () => window.removeEventListener('hashchange', handleHashChange);
+        return () => {
+            window.removeEventListener('hashchange', handleHashChange);
+            window.removeEventListener('popstate', handleHashChange);
+        };
     }, []);
 
     React.useEffect(() => {
@@ -414,6 +468,27 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
     }, [onError, page]);
 
     React.useEffect(() => {
+        if (page !== 'dashboard') return;
+        let active = true;
+        const refreshVisibility = () => {
+            api.get<{ profile: SellerShopVisibility }>('/api/seller/shop-profile')
+                .then(({ data }) => {
+                    if (active) setShopVisibility(data.profile);
+                })
+                .catch((requestError: any) => {
+                    if (active) onError(requestError.userMessage ?? 'Your shop visibility status could not be loaded.');
+                });
+        };
+        refreshVisibility();
+        window.addEventListener('focus', refreshVisibility);
+
+        return () => {
+            active = false;
+            window.removeEventListener('focus', refreshVisibility);
+        };
+    }, [onError, page]);
+
+    React.useEffect(() => {
         if (page !== 'listings') return;
         let active = true;
         setListingLoading(true);
@@ -471,6 +546,8 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                     : null;
                 setPickupLocation(coordinates && hasValidPickupCoordinates(coordinates.latitude, coordinates.longitude) ? coordinates : null);
                 setPickupLocationConfirmed(hasValidSavedPickupLocation(profile));
+                setSellerDeliveryEnabled(profile.seller_delivery_enabled);
+                setPickupInstructions(profile.pickup_instructions ?? '');
                 setPickupLocationStatusKnown(true);
                 setBusinessName(profile.business_name ?? '');
                 setBusinessPhone(profile.phone ?? '');
@@ -508,6 +585,19 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
         setSettingsTab('pickup');
         setPickupRequirementMessage(null);
     }
+
+    function openSellerVerificationSettings() {
+        setPage('account');
+        setSettingsTab('shop');
+    }
+
+    function openSellerShopPreview() {
+        setPage('dashboard');
+        setShopPreviewOpen(true);
+    }
+
+    const handleInitialActionFilterHandled = React.useCallback(() => setOrderActionFilter(null), []);
+    const handleInitialCaseTypeFilterHandled = React.useCallback(() => setComplaintCaseTypeFilter(null), []);
 
     function returnToMyListings() {
         setPickupRequirementMessage(null);
@@ -809,18 +899,24 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
         setLocationSaving(true);
         try {
             await initializeCsrf();
-            const response = await api.put<{ profile: SellerPickupProfile }>('/api/seller/profile/location', pickupLocation);
+            const response = await api.put<{ profile: SellerPickupProfile }>('/api/seller/profile/location', {
+                ...pickupLocation,
+                pickup_instructions: pickupInstructions,
+                seller_delivery_enabled: sellerDeliveryEnabled,
+            });
             const profile = response.data.profile;
             const saved = hasValidSavedPickupLocation(profile);
             setPickupLocationConfirmed(saved);
             setPickupLocationStatusKnown(true);
+            setSellerDeliveryEnabled(profile.seller_delivery_enabled);
+            setPickupInstructions(profile.pickup_instructions ?? '');
             if (!saved) {
                 onError('The pickup location was not saved as a valid location. Choose and save a real map pin before continuing.');
                 return;
             }
             setSetupRefreshKey((revision) => revision + 1);
-            setNotice('Pickup location saved. This seller-wide pin will be used to calculate delivery distance for your orders and satisfies the location requirement for all your listings.');
-            showSuccess('Pickup location saved.');
+            setNotice('Pickup location and direct-fulfillment preferences saved.');
+            showSuccess('Pickup and delivery preferences saved.');
         } catch (requestError: any) {
             onError(requestError.userMessage ?? requestError.response?.data?.message ?? 'Your pickup location could not be saved.');
         } finally {
@@ -854,12 +950,14 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
             return <SellerOrdersPage
                 onNavigationCountsChanged={refreshNavigationCounts}
                 initialOrderId={notificationOrderId}
+                initialActionFilter={orderActionFilter}
                 onInitialOrderHandled={() => setNotificationOrderId(null)}
+                onInitialActionFilterHandled={handleInitialActionFilterHandled}
             />;
         }
         if (page === 'payouts') return <SellerPayouts onError={onError} />;
         if (page === 'notifications') {
-            return <NotificationsPage
+            return             <NotificationsPage
                 role="SELLER"
                 onNotificationsRead={clearSellerNotificationBadge}
                 onOpenOrder={(orderId) => { setNotificationOrderId(orderId); setPage('orders'); }}
@@ -875,7 +973,24 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
         }
         if (page === 'dashboard') {
             return <>
-                <AnalyticsDashboard role="SELLER" preparedBy={user.name} onOpenOrder={(orderId) => { setNotificationOrderId(orderId); setPage('orders'); }} />
+                {shopVisibility?.requires_verification_for_publication && !shopVisibility.shop_publicly_visible && <section className="seller-shop-visibility-banner" aria-labelledby="seller-shop-visibility-title">
+                    <div>
+                        <p className="eyebrow">{shopVisibility.verification_status === 'PENDING' ? 'Seller verification' : 'Shop visibility'}</p>
+                        <h2 id="seller-shop-visibility-title">{shopVisibility.verification_status === 'PENDING' ? 'Verification under review' : 'Your shop is private'}</h2>
+                        <p>{shopVisibility.verification_status === 'PENDING'
+                            ? 'Your shop will remain private until your application is approved.'
+                            : 'Complete your seller verification to make your farm and livestock listings visible to buyers.'}</p>
+                    </div>
+                    <div className="seller-shop-visibility-actions">
+                        <button type="button" className="seller-inline-action" onClick={openSellerVerificationSettings}>Complete verification</button>
+                        <button type="button" className="seller-inline-action seller-shop-preview-action" onClick={openSellerShopPreview}>Preview shop</button>
+                    </div>
+                </section>}
+                {shopPreviewOpen && <SellerShopPreviewDialog onClose={() => { setShopPreviewOpen(false); }} onError={onError} />}
+                <AnalyticsDashboard role="SELLER" preparedBy={user.name} onOpenOrder={(orderId) => {
+                    setNotificationOrderId(orderId);
+                    setPage('orders');
+                }} />
                 <section className="seller-work-section">
                     <div className="seller-work-heading"><div><p className="eyebrow">Recent activity</p><h2>Latest orders</h2></div><button type="button" className="seller-inline-action" onClick={() => setPage('reports')}>View reports</button></div>
                     {summaryLoading ? <p className="seller-loading">Loading order activity...</p> : summary?.recent_orders.length ? <div className="data-table-wrap"><table className="data-table"><thead><tr><th>Order</th><th>Status</th><th>Delivery</th><th>Proof</th><th>Order date</th><th>Total</th></tr></thead><tbody>{summary.recent_orders.map((order) => <tr key={order.id}><td><strong>{order.order_reference}</strong></td><td><span className="status-pill">{order.status}</span></td><td>{order.delivery?.status?.replaceAll('_', ' ') ?? 'Not assigned'}</td><td>{order.delivery?.has_delivery_proof ? `Recorded · ${order.delivery.proof_captured_at ? new Date(order.delivery.proof_captured_at).toLocaleString() : 'time unavailable'}` : order.delivery?.status === 'DELIVERED' ? 'Missing' : 'Pending'}</td><td>{new Date(order.created_at).toLocaleDateString()}</td><td>PHP {order.total_amount}</td></tr>)}</tbody></table></div> : <p className="seller-empty">No orders have been placed yet.</p>}
@@ -941,7 +1056,7 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></svg>
                                 <span className="seller-listing-action-label">{pickupLocationConfirmed ? 'Pickup location' : 'Set pickup location'}</span>
                             </button>
-                            <button aria-label={listingFormOpen ? 'Close listing form' : 'Add listing'} title={listingFormOpen ? 'Close listing form' : 'Add listing'} className="seller-inline-action seller-listing-add-action" type="button" onClick={() => setListingFormOpen((open) => !open)}>
+                            <button aria-label={listingFormOpen ? 'Close listing form' : 'Add listing'} title={listingFormOpen ? 'Close listing form' : 'Add listing'} className="seller-inline-action seller-listing-add-action" type="button" onClick={() => { setListingFormOpen((open) => !open); }}>
                                 {listingFormOpen
                                     ? <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
                                     : <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>}
@@ -1072,7 +1187,22 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
             </section>;
         }
         if (page === 'promotions') return <SellerPromotions onError={onError} />;
-        if (page === 'complaints') return <ComplaintList onError={onError} initialCaseReference={notificationCaseReference} onInitialCaseHandled={() => setNotificationCaseReference(null)} />;
+        if (page === 'seller-center') return <SellerCenterFeatures
+            onError={onError}
+            initialTab={sellerCenterRoute.tab}
+            initialSection={sellerCenterRoute.section}
+            onTabChanged={(tab) => setSellerCenterRoute({
+                tab,
+                section: tab === 'marketing' ? 'followers' : 'closure',
+            })}
+        />;
+        if (page === 'complaints') return <ComplaintList
+            onError={onError}
+            initialCaseReference={notificationCaseReference}
+            initialCaseType={complaintCaseTypeFilter}
+            onInitialCaseHandled={() => setNotificationCaseReference(null)}
+            onInitialCaseTypeHandled={handleInitialCaseTypeFilterHandled}
+        />;
         if (page === 'reviews') return <ReviewList onError={onError} />;
         if (page === 'chats') return <AIChatPage
             role="SELLER"
@@ -1103,6 +1233,7 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                 user={user}
                 refreshKey={setupRefreshKey}
                 progressVisible={setupProgressVisible}
+                onInitialSetupCompletion={hideCompletedSetupProgress}
                 onCloseProgress={closeSetupProgress}
                 onOpenSection={(section, focusTarget = true) => {
                     if (section === 'payouts') {
@@ -1128,6 +1259,7 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                     ['phone', 'Phone security', 'security'],
                     ['preferences', 'Notifications & privacy', 'notifications'],
                     ['pickup', 'Pickup location', 'delivery'],
+                    ['payments', 'Payment methods', 'charges'],
                 ] as const).map(([tab, label, icon]) => <button
                     key={tab}
                     id={`seller-settings-tab-${tab}`}
@@ -1137,11 +1269,13 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                     aria-selected={settingsTab === tab}
                     aria-controls={`seller-settings-panel-${tab}`}
                     tabIndex={settingsTab === tab ? 0 : -1}
-                    onClick={() => setSettingsTab(tab)}
+                    onClick={() => {
+                        setSettingsTab(tab);
+                    }}
                     onKeyDown={(event) => {
                         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
                         event.preventDefault();
-                        const tabs: SellerSettingsTab[] = ['profile', 'shop', 'password', 'phone', 'preferences', 'pickup'];
+                        const tabs: SellerSettingsTab[] = ['profile', 'shop', 'password', 'phone', 'preferences', 'pickup', 'payments'];
                         const current = tabs.indexOf(tab);
                         const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
                         setSettingsTab(tabs[next]);
@@ -1175,7 +1309,12 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                     </form>
                 </section>
                 <section className="seller-settings-section" id="seller-settings-panel-shop" role="tabpanel" aria-labelledby="seller-settings-tab-shop" hidden={settingsTab !== 'shop'} tabIndex={-1}>
-                    <SellerShopProfileSettings defaultShopName={user.name} onSaved={() => setSetupRefreshKey((revision) => revision + 1)} />
+                    <SellerShopProfileSettings
+                        defaultShopName={user.name}
+                        onSaved={() => setSetupRefreshKey((revision) => revision + 1)}
+                        onPreview={openSellerShopPreview}
+                    />
+                    <SellerShopAvailabilitySettings />
                 </section>
                 <section className="seller-settings-section" id="seller-settings-panel-password" role="tabpanel" aria-labelledby="seller-settings-tab-password" hidden={settingsTab !== 'password'} tabIndex={-1}>
                     <div className="seller-work-heading settings-category-heading"><span className="settings-section-icon"><SettingsCategoryIcon name="security" /></span><div><p className="eyebrow">Profile protection</p><h3 id="seller-password-settings-heading">{user.password_setup_complete ? 'Change password' : 'Set a password'}</h3><p>Update the password used to sign in to your account.</p></div></div>
@@ -1213,6 +1352,7 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                             <span><strong>Allow direct messages</strong><small>When off, other users cannot start or continue a direct conversation. Order and listing-interest eligibility rules still apply.</small></span>
                             <input type="checkbox" checked={accountPreferences.allow_direct_messages} disabled={savingPreference !== null} onChange={(event) => void updateAccountPreference('allow_direct_messages', event.target.checked)} />
                         </label>
+                        <FeatureGuidesSettings role="SELLER" />
                     </>}
                 </section>
                 <section className="seller-settings-section" id="seller-settings-panel-pickup" role="tabpanel" aria-labelledby="seller-settings-tab-pickup" hidden={settingsTab !== 'pickup'} tabIndex={-1}>
@@ -1228,11 +1368,19 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                         </React.Suspense>
                         {pickupLocation && <p className="seller-location-coordinates">{pickupLocation.latitude.toFixed(5)}, {pickupLocation.longitude.toFixed(5)}</p>}
                         {pickupLocationConfirmed && <p className="seller-notice" role="status">Pickup pin saved and confirmed.</p>}
-                        <button className="seller-inline-action" type="button" disabled={!pickupLocation || !hasValidPickupCoordinates(pickupLocation.latitude, pickupLocation.longitude) || locationSaving} onClick={savePickupLocation}>{locationSaving ? 'Saving...' : 'Save pickup location'}</button>
+                        <label className="buyer-account-setting-toggle">
+                            <span><strong>Offer Seller's Delivery Service</strong><small>Buyers can choose this only when every seller in their order offers it. Delivery distance and fees are calculated by Farmgate.</small></span>
+                            <input type="checkbox" checked={sellerDeliveryEnabled} disabled={!pickupLocationConfirmed || locationSaving} onChange={(event) => setSellerDeliveryEnabled(event.target.checked)} />
+                        </label>
+                        <label className="seller-location-help">Pickup and handover instructions for buyers<textarea value={pickupInstructions} maxLength={1000} rows={3} onChange={(event) => setPickupInstructions(event.target.value)} placeholder="Gate, landmark, availability, or safe livestock handover instructions" /></label>
+                        <button className="seller-inline-action" type="button" disabled={!pickupLocation || !hasValidPickupCoordinates(pickupLocation.latitude, pickupLocation.longitude) || locationSaving} onClick={savePickupLocation}>{locationSaving ? 'Saving...' : 'Save location and fulfillment preferences'}</button>
                         {pickupLocationConfirmed && <button className="seller-inline-action" type="button" onClick={returnToMyListings}>Continue to My Listings</button>}
                         {!pickupLocation && <p className="seller-location-help">Click the map or drag the pin to your business pickup location before saving.</p>}
                     </>}
                     {notice && <p className="seller-notice" role="status">{notice}</p>}
+                </section>
+                <section className="seller-settings-section" id="seller-settings-panel-payments" role="tabpanel" aria-labelledby="seller-settings-tab-payments" hidden={settingsTab !== 'payments'} tabIndex={-1}>
+                    <SellerPaymentSettings onError={onError} />
                 </section>
             </section>
         </section>;
@@ -1240,13 +1388,44 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
     }
 
     const activeNavigation = navigation.find((item) => item.id === page) ?? (page === 'location' ? navigation.find((item) => item.id === 'account') : undefined);
-    const pageTitle = page === 'location' || page === 'account'
+    const pageTitle = legalPage
+        ? 'Help & Legal'
+        : page === 'location' || page === 'account'
         ? 'Settings'
         : page === 'inventory'
             ? 'Listing Inventory'
             : page === 'listing-detail'
                 ? 'Livestock details'
                 : activeNavigation?.label ?? '';
+    const activeFeatureKey: FeatureIntroductionKey | null = legalPage ? null : page === 'account'
+        ? settingsTab === 'pickup'
+            ? 'seller.delivery-payment'
+            : settingsTab === 'payments'
+                ? 'seller.delivery-payment'
+            : settingsTab === 'shop'
+                ? 'seller.shop-profile'
+                : settingsTab === 'password' || settingsTab === 'phone'
+                    ? 'seller.security'
+                    : 'seller.account'
+        : page === 'seller-center'
+            ? null
+        : ({
+            dashboard: 'seller.dashboard',
+            orders: 'seller.orders',
+            payouts: 'seller.earnings',
+            notifications: 'seller.notifications',
+            listings: 'seller.listings',
+            'listing-detail': 'seller.listings',
+            inventory: 'seller.listings',
+            promotions: 'seller.marketing',
+            'seller-center': 'seller.marketing',
+            complaints: 'seller.complaints',
+            reviews: 'seller.reviews',
+            reports: 'seller.reports',
+            chats: 'seller.chats',
+            location: 'seller.delivery-payment',
+            account: 'seller.account',
+        } satisfies Record<SellerPage, FeatureIntroductionKey>)[page];
 
     return <main className={`admin-shell seller-shell${page === 'dashboard' ? ' seller-dashboard-open' : ''}`}>
         <aside className={`admin-sidebar role-sidebar${mobileNavOpen ? ' mobile-open' : ''}`} onKeyDown={(event) => {
@@ -1263,38 +1442,49 @@ export function SellerWorkspace({ categories, error, user, onError, onUserUpdate
                 onOpenNotifications={() => { setPage('notifications'); setMobileNavOpen(false); }}
             />
             <div className="role-mobile-menu-panel" id="seller-mobile-navigation">
-            <FarmgateBrand />
-            <div className="admin-sidebar-label">SELLER PORTAL</div>
-            <nav aria-label="Seller navigation">{navigation.map((item) => {
-                const badgeCount = item.badge ? navigationCounts[item.badge] : 0;
-                const mobileMenuExcluded = ['notifications', 'chats', 'listings'].includes(item.id);
-                const badgeDescription = item.badge === 'orders'
-                    ? navigationBadgeLabel(badgeCount, 'order awaiting confirmation', 'orders awaiting confirmation')
-                    : item.badge === 'notifications'
-                        ? navigationBadgeLabel(badgeCount, 'unread notification', 'unread notifications')
-                        : item.badge === 'complaints'
-                            ? navigationBadgeLabel(badgeCount, 'complaint needing action', 'complaints needing action')
-                            : item.badge === 'chats'
-                                ? navigationBadgeLabel(badgeCount, 'unread message', 'unread messages')
-                                : '';
-                const selected = page === item.id || (page === 'location' && item.id === 'account');
-                return <button type="button" key={item.id} className={`${selected ? 'active' : ''}${item.id === 'notifications' ? ' admin-notifications-sidebar-link' : ''}${mobileMenuExcluded ? ' role-mobile-menu-excluded' : ''}`} aria-current={selected ? 'page' : undefined} aria-label={badgeCount > 0 ? `${item.label}, ${badgeDescription}${item.badge === 'orders' ? '. Separate from unread notifications.' : ''}` : item.label} title={badgeCount > 0 ? `${item.label}, ${badgeDescription}${item.badge === 'orders' ? ' (separate from unread notifications)' : ''}` : item.label} onClick={() => { setPage(item.id); setNotice(null); setMobileNavOpen(false); }}><span className="nav-icon"><WorkspaceSidebarIcon name={item.id} /></span><span className="seller-nav-label">{item.label}</span>{item.badge === 'orders' && badgeCount > 0
-                    ? <span className="seller-orders-pending-badge" aria-hidden="true">{badgeCount > 99 ? '99+' : Math.floor(badgeCount)} pending</span>
-                    : <NavigationBadge count={badgeCount} />}</button>;
-            })}</nav>
-            <button className="sidebar-logout" type="button" onClick={onLogout}>Log out <span>↗</span></button>
+                <FarmgateBrand />
+                <div className="admin-sidebar-label">SELLER PORTAL</div>
+                <nav aria-label="Seller navigation">{navigation.map((item) => {
+                    const badgeCount = item.badge ? navigationCounts[item.badge] : 0;
+                    const mobileMenuExcluded = ['notifications', 'chats', 'listings'].includes(item.id);
+                    const badgeDescription = item.badge === 'orders'
+                        ? navigationBadgeLabel(badgeCount, 'order awaiting confirmation', 'orders awaiting confirmation')
+                        : item.badge === 'notifications'
+                            ? navigationBadgeLabel(badgeCount, 'unread notification', 'unread notifications')
+                            : item.badge === 'complaints'
+                                ? navigationBadgeLabel(badgeCount, 'complaint needing action', 'complaints needing action')
+                                : item.badge === 'chats'
+                                    ? navigationBadgeLabel(badgeCount, 'unread message', 'unread messages')
+                                    : '';
+                    const selected = page === item.id || (page === 'location' && item.id === 'account');
+                    return <button type="button" key={item.id} className={`${selected ? 'active' : ''}${item.id === 'notifications' ? ' admin-notifications-sidebar-link' : ''}${mobileMenuExcluded ? ' role-mobile-menu-excluded' : ''}`} aria-current={selected ? 'page' : undefined} aria-label={badgeCount > 0 ? `${item.label}, ${badgeDescription}${item.badge === 'orders' ? '. Separate from unread notifications.' : ''}` : item.label} title={badgeCount > 0 ? `${item.label}, ${badgeDescription}${item.badge === 'orders' ? ' (separate from unread notifications)' : ''}` : item.label} onClick={() => {
+                        setPage(item.id);
+                        setNotice(null);
+                        setMobileNavOpen(false);
+                    }}><span className="nav-icon"><WorkspaceSidebarIcon name={item.id} /></span><span className="seller-nav-label">{item.label}</span>{item.badge === 'orders' && badgeCount > 0
+                        ? <span className="seller-orders-pending-badge" aria-hidden="true">{badgeCount > 99 ? '99+' : Math.floor(badgeCount)} pending</span>
+                        : <NavigationBadge count={badgeCount} />}</button>;
+                })}</nav>
+                <button className="sidebar-logout" type="button" onClick={onLogout}>Log out <span>↗</span></button>
             </div>
         </aside>
         <section className="admin-content seller-content">
-            <header className="admin-header workspace-banner-header"><div><p className="eyebrow">FARMGATE seller workspace</p><h1>{pageTitle}</h1><p>Manage your listings, orders, and buyer relationships.</p></div><WorkspaceBannerArtwork /><div className="role-header-context"><WorkspaceNotificationsButton count={navigationCounts.notifications} active={page === 'notifications'} onClick={() => setPage('notifications')} /><WorkspaceAccountControl role="seller" userName={user.name} profilePhotoUrl={user.profile_photo_url} onOpenAccount={() => { setSettingsTab('profile'); setPage('account'); }} /></div></header>
+            <header className="admin-header workspace-banner-header"><div><p className="eyebrow">FARMGATE seller workspace</p><h1>{pageTitle}<FeatureIntroductionButton featureKey={activeFeatureKey} role="SELLER" /></h1><p>{legalPage ? 'Farmgate contact and legal information.' : 'Manage your listings, orders, and buyer relationships.'}</p></div><WorkspaceBannerArtwork /><div className="role-header-context"><WorkspaceNotificationsButton count={navigationCounts.notifications} active={page === 'notifications'} onClick={() => setPage('notifications')} /><WorkspaceAccountControl role="seller" userName={user.name} profilePhotoUrl={user.profile_photo_url} onOpenAccount={() => { setSettingsTab('profile'); setPage('account'); }} onSwitchAccount={onSwitchAccount} /></div></header>
+            {user.id !== undefined && <FeatureIntroductionHost userId={user.id} role="SELLER" activeFeatureKey={activeFeatureKey} suppressAutomatic={legalPage !== null} />}
             {error && <p className="seller-error" role="alert">{error}</p>}
-            {renderPage()}
+            {legalPage ? <FarmgateLegalInformation page={legalPage} /> : renderPage()}
+            {!legalPage && page === 'account' && <FarmgateHelpLegal />}
+            <FarmgatePageBottomLegal />
         </section>
         <RoleMobileBottomNavigation
             items={sellerMobileDestinations}
             activeId={page === 'location' ? 'account' : page}
             navigationLabel="Key seller destinations"
-            onNavigate={(destination) => { setPage(destination); setNotice(null); setMobileNavOpen(false); }}
+            onNavigate={(destination) => {
+                setPage(destination);
+                setNotice(null);
+                setMobileNavOpen(false);
+            }}
         />
     </main>;
 }

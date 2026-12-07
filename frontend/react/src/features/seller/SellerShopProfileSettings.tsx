@@ -13,6 +13,8 @@ type ShopProfile = {
     verification_rejection_reason: string | null;
     verification_submitted_at: string | null;
     verification_reviewed_at: string | null;
+    requires_verification_for_publication: boolean;
+    shop_publicly_visible: boolean;
 };
 
 function requestErrorMessage(error: unknown, fallback: string): string {
@@ -50,11 +52,13 @@ const verificationLabels: Record<VerificationStatus, string> = {
     REJECTED: 'Rejected',
 };
 
-export function SellerShopProfileSettings({ defaultShopName, onSaved }: { defaultShopName: string; onSaved?: () => void }) {
+export function SellerShopProfileSettings({ defaultShopName, onSaved, onPreview }: { defaultShopName: string; onSaved?: () => void; onPreview?: () => void }) {
     const [profile, setProfile] = React.useState<ShopProfile | null>(null);
     const [shopName, setShopName] = React.useState(defaultShopName);
     const [shopImage, setShopImage] = React.useState<File | null>(null);
     const [identityDocument, setIdentityDocument] = React.useState<File | null>(null);
+    const [businessDocument, setBusinessDocument] = React.useState<File | null>(null);
+    const [businessDocumentType, setBusinessDocumentType] = React.useState<'DTI' | 'BIR'>('DTI');
     const [loading, setLoading] = React.useState(true);
     const [revision, setRevision] = React.useState(0);
     const [shopSaving, setShopSaving] = React.useState(false);
@@ -142,23 +146,48 @@ export function SellerShopProfileSettings({ defaultShopName, onSaved }: { defaul
         setIdentityDocument(file);
     }
 
+    async function selectBusinessDocument(file: File | undefined) {
+        setVerificationError('');
+        if (!file) return;
+        if (file.type === 'application/pdf') {
+            if (file.size > 8 * 1024 * 1024) {
+                setVerificationError('PDF business documents must be 8 MB or smaller.');
+                return;
+            }
+        } else {
+            const validationError = imageUploadError(file);
+            if (validationError) {
+                setVerificationError(validationError);
+                return;
+            }
+        }
+        if (file.type !== 'application/pdf' && !await validateImageDimensions(file, 360, 16384)) {
+            setVerificationError('Use a clear image with both dimensions between 360 and 16,384 pixels.');
+            return;
+        }
+        setBusinessDocument(file);
+    }
+
     async function submitVerification(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!identityDocument || verificationSaving || profile?.verification_status === 'PENDING') return;
+        if (!identityDocument || !businessDocument || verificationSaving || profile?.verification_status === 'PENDING') return;
         setVerificationSaving(true);
         setVerificationError('');
         setNotice('');
         const formData = new FormData();
         formData.append('identity_document', identityDocument);
+        formData.append('business_document', businessDocument);
+        formData.append('business_document_type', businessDocumentType);
 
         try {
             const { data } = await api.post<{ profile: ShopProfile }>('/api/seller/verification/submit', formData);
             setProfile(data.profile);
             setIdentityDocument(null);
-            setNotice('Identity document submitted. Your status is Pending review; no Verified badge is shown until an admin approves it.');
+            setBusinessDocument(null);
+            setNotice('Identity and business documents submitted. Your status is Pending review; no Verified badge is shown until an admin approves it.');
             onSaved?.();
         } catch (error: unknown) {
-            setVerificationError(requestErrorMessage(error, 'Your identity document could not be submitted.'));
+            setVerificationError(requestErrorMessage(error, 'Your verification documents could not be submitted.'));
         } finally {
             setVerificationSaving(false);
         }
@@ -171,6 +200,7 @@ export function SellerShopProfileSettings({ defaultShopName, onSaved }: { defaul
         <div className="seller-work-heading settings-category-heading">
             <span className="settings-section-icon"><SettingsCategoryIcon name="seller" /></span>
             <div><p className="eyebrow">Public farm page</p><h3 id="seller-shop-profile-heading">Farm profile</h3><p>Manage your public farm page and identity verification status.</p></div>
+            {onPreview && <button className="seller-inline-action" type="button" onClick={onPreview}>Preview shop</button>}
         </div>
         {loading ? <p className="seller-loading" role="status">Loading farm profile...</p> : <>
             <section className="seller-shop-settings-card" aria-labelledby="seller-shop-branding-title">
@@ -190,7 +220,7 @@ export function SellerShopProfileSettings({ defaultShopName, onSaved }: { defaul
 
             <section className="seller-shop-settings-card seller-verification-settings" aria-labelledby="seller-verification-title">
                 <div className="seller-verification-heading">
-                    <div><h4 id="seller-verification-title">Identity verification</h4><p>Your ID is private and can only be opened by an authorized admin reviewer.</p></div>
+                    <div><h4 id="seller-verification-title">Seller verification</h4><p>Submit your identity document and either a DTI or BIR business document. Both are private and available only to authorized admin reviewers.</p></div>
                     <span className={`status-pill status-${status.toLowerCase()}`} role="status">{verificationLabels[status]}</span>
                 </div>
                 {status === 'REJECTED' && profile?.verification_rejection_reason && <p className="seller-verification-rejection"><strong>Reason:</strong> {profile.verification_rejection_reason}</p>}
@@ -198,7 +228,12 @@ export function SellerShopProfileSettings({ defaultShopName, onSaved }: { defaul
                     : <form className="seller-verification-form" onSubmit={(event) => void submitVerification(event)}>
                         <FileDropzone label="Identity document" accept="image/jpeg,image/png,image/webp,application/pdf" required onFiles={(files) => void selectIdentityDocument(files[0])} helperText="JPEG, PNG, or WebP images up to 10 MB (optimized to 2 MB or smaller); PDF up to 8 MB. Submitting or replacing a document sets status to Pending review. It does not grant a Verified badge." />
                         {identityDocument && <><ImageUploadPreview file={identityDocument} alt="Selected identity document preview" /><p className="seller-verification-file" aria-live="polite">Selected: {identityDocument.name}</p></>}
-                        <button className="seller-inline-action" type="submit" disabled={verificationSaving || !identityDocument}>{verificationSaving ? 'Submitting for review...' : status === 'REJECTED' ? 'Resubmit for review' : status === 'VERIFIED' ? 'Submit updated document' : 'Submit for review'}</button>
+                        <label>Business document type<select value={businessDocumentType} onChange={(event) => {
+                            if (event.target.value === 'DTI' || event.target.value === 'BIR') setBusinessDocumentType(event.target.value);
+                        }}><option value="DTI">DTI</option><option value="BIR">BIR</option></select></label>
+                        <FileDropzone label="DTI or BIR business document" accept="image/jpeg,image/png,image/webp,application/pdf" required onFiles={(files) => void selectBusinessDocument(files[0])} helperText="Upload one DTI or BIR document: image up to 10 MB or PDF up to 8 MB." />
+                        {businessDocument && <><ImageUploadPreview file={businessDocument} alt="Selected business document preview" /><p className="seller-verification-file" aria-live="polite">Selected: {businessDocument.name} ({businessDocumentType})</p></>}
+                        <button className="seller-inline-action" type="submit" disabled={verificationSaving || !identityDocument || !businessDocument}>{verificationSaving ? 'Submitting for review...' : status === 'REJECTED' ? 'Resubmit for review' : status === 'VERIFIED' ? 'Submit updated documents' : 'Submit for review'}</button>
                     </form>}
             </section>
             {shopError && <p className="seller-shop-settings-error" role="alert">{shopError}{!profile && <button type="button" onClick={() => { setLoading(true); setRevision((value) => value + 1); }}>Retry loading</button>}</p>}

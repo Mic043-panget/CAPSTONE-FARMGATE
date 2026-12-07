@@ -11,7 +11,6 @@ use App\Services\PromotionPricingService;
 use App\Services\SystemSettingsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 
 class PromotionPageController extends Controller
 {
@@ -24,9 +23,10 @@ class PromotionPageController extends Controller
         $now = now();
         $expirationDays = max(0, $settings->getInt('listing_expiration_days'));
         $promotions = SellerPromotion::query()
-            ->with(['seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
+            ->with(['seller:id,name,requires_verification_for_publication', 'seller.sellerProfile:user_id,shop_name,business_name,shop_description,shop_image_path,is_verified,verification_status,selling_paused_at,away_until,opening_hours,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province'])
             ->where('status', 'ACTIVE')
             ->where('ends_at', '>=', $now)
+            ->whereHas('seller', fn ($seller) => $seller->publiclyVisible())
             ->when(($filters['category'] ?? null) === 'discounts', fn ($query) => $query->where('discount_type', 'PERCENTAGE'))
             ->when(($filters['category'] ?? null) === 'special-deals', fn ($query) => $query->where('discount_type', 'FIXED'))
             ->where(function ($scope) use ($expirationDays, $now): void {
@@ -62,6 +62,7 @@ class PromotionPageController extends Controller
         $promotions->getCollection()->transform(function (SellerPromotion $promotion) use ($now, $pricing, $expirationDays): array {
             $listingsQuery = LivestockListing::query()
                 ->withMarketplaceMetrics()
+                ->publiclyVisible()
                 ->where('seller_id', $promotion->seller_id)
                 ->where('status', ListingStatus::ACTIVE)
                 ->when($expirationDays > 0, fn ($query) => $query->where('created_at', '>=', $now->copy()->subDays($expirationDays)))
@@ -118,12 +119,14 @@ class PromotionPageController extends Controller
         abort_unless(
             $promotion->status === 'ACTIVE'
                 && $promotion->ends_at->gte($now)
+                && $promotion->seller()->publiclyVisible()->exists()
                 && $this->hasEligibleListings($promotion, $expirationDays),
             404,
         );
 
         $listingsQuery = LivestockListing::query()
             ->withMarketplaceMetrics()
+            ->publiclyVisible()
             ->where('seller_id', $promotion->seller_id)
             ->where('status', ListingStatus::ACTIVE)
             ->when($expirationDays > 0, fn ($query) => $query->where('created_at', '>=', $now->copy()->subDays($expirationDays)))
@@ -138,7 +141,7 @@ class PromotionPageController extends Controller
             });
         }
 
-        $promotion->load(['seller:id,name', 'seller.sellerProfile:user_id,shop_name,business_name,shop_image_path,verification_status,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province']);
+        $promotion->load(['seller:id,name,requires_verification_for_publication', 'seller.sellerProfile:user_id,shop_name,business_name,shop_description,shop_image_path,is_verified,verification_status,selling_paused_at,away_until,opening_hours,pickup_location_confirmed,pickup_barangay,pickup_city_municipality,pickup_province']);
         $listings = $listingsQuery->orderBy('name')->get();
         $pricing->attach($listings);
         $scheduled = $promotion->starts_at->gt($now);
@@ -177,6 +180,7 @@ class PromotionPageController extends Controller
     private function hasEligibleListings(SellerPromotion $promotion, int $expirationDays): bool
     {
         return LivestockListing::query()
+            ->publiclyVisible()
             ->where('seller_id', $promotion->seller_id)
             ->where('status', ListingStatus::ACTIVE)
             ->when($expirationDays > 0, fn ($query) => $query->where('created_at', '>=', now()->subDays($expirationDays)))
@@ -192,7 +196,7 @@ class PromotionPageController extends Controller
     }
 
     /**
-     * @return array{id: int, name: string, shop_name: ?string, shop_image_url: ?string, is_verified: bool}
+     * @return array{id: int, name: string, shop_name: ?string, shop_image_url: ?string, is_verified: bool, away_until: ?string}
      */
     private function publicSellerPayload(User $seller): array
     {
@@ -202,8 +206,10 @@ class PromotionPageController extends Controller
             'id' => $seller->id,
             'name' => $seller->name,
             'shop_name' => filled($profile?->shop_name) ? $profile->shop_name : $profile?->business_name,
-            'shop_image_url' => $profile?->shop_image_path ? Storage::disk('public')->url($profile->shop_image_path) : null,
-            'is_verified' => $profile?->verification_status === 'VERIFIED',
+            'shop_description' => $profile?->shop_description,
+            'shop_image_url' => $profile?->shopImageUrl($seller),
+            'is_verified' => $profile?->verification_status === 'VERIFIED' && (bool) $profile->is_verified,
+            'away_until' => $profile?->away_until?->isFuture() ? $profile->away_until->setTimezone('Asia/Manila')->toIso8601String() : null,
         ];
     }
 }

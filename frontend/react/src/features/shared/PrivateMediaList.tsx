@@ -8,7 +8,11 @@ export type PrivateMediaFile = {
     url: string;
 };
 
-export function PrivateMediaList({ files, className }: { files?: PrivateMediaFile[] | null; className?: string }) {
+export function PrivateMediaList({ files, className, showLabelOnMobile = false }: {
+    files?: PrivateMediaFile[] | null;
+    className?: string;
+    showLabelOnMobile?: boolean;
+}) {
     if (!files?.length) return null;
 
     return <div className={`case-saved-media${className ? ` ${className}` : ''}`}>{files.map((file) => (
@@ -18,6 +22,7 @@ export function PrivateMediaList({ files, className }: { files?: PrivateMediaFil
             fileName={file.original_name}
             mimeType={file.mime_type}
             title={file.original_name || 'Private evidence'}
+            showLabelOnMobile={showLabelOnMobile}
         />
     ))}</div>;
 }

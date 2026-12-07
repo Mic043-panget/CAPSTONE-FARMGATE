@@ -38,6 +38,7 @@ type ShippingAddress = Omit<CheckoutAddress, 'id' | 'is_default'> & { label: str
 
 type CheckoutLine = {
     listing_id: number;
+    seller_id: number;
     cart_item_id: number | null;
     name: string;
     quantity: number;
@@ -51,16 +52,21 @@ type CheckoutLine = {
 
 type CheckoutQuote = {
     subtotal: string;
+    discount: string;
     shipping: string;
     fees: string;
     total: string;
     delivery_distances_km: Record<string, number>;
     delivery_distance_methods: Record<string, 'OSRM_ROAD_ROUTE' | 'OSRM_BARANGAY_ESTIMATE'>;
     delivery_quote_token: string | null;
+    seller_delivery_available: boolean;
+    available_delivery_methods: DeliveryMethod[];
+    delivery_method_available: boolean;
+    available_payment_methods: PaymentMethod[];
 };
 type BuyNowSelection = { listingId: number; quantity: number } | null;
 type DeliveryMethod = 'SELF_PICKUP' | 'SELLER_DELIVERY' | 'STANDARD_DELIVERY';
-type PaymentMethod = 'COD' | 'GCASH' | 'CARD' | 'GOOGLE_PAY';
+type PaymentMethod = 'COD' | 'GCASH' | 'QRPH';
 
 type CheckoutPageProps = {
     user: User;
@@ -89,10 +95,9 @@ const bongabongBarangays = [
 ];
 const defaultCoordinates = { latitude: 12.7321, longitude: 121.3654 };
 const paymentOptions: { value: PaymentMethod; title: string; detail: string; mark: string }[] = [
-    { value: 'COD', title: 'Cash on Delivery (COD)', detail: 'Pay when you receive your livestock', mark: '₱' },
-    { value: 'GCASH', title: 'GCash', detail: 'Pay securely with GCash', mark: 'G' },
-    { value: 'CARD', title: 'Debit/Credit Card', detail: 'BancNet, BPI, BDO, Metrobank, UnionBank', mark: '▰' },
-    { value: 'GOOGLE_PAY', title: 'Google Pay', detail: 'Fast and secure payment', mark: 'G' },
+    { value: 'COD', title: 'Cash on Delivery (COD)', detail: 'Pay the seller or rider at handover', mark: '₱' },
+    { value: 'GCASH', title: 'GCash', detail: 'Pay using the seller’s uploaded GCash QR', mark: 'G' },
+    { value: 'QRPH', title: 'QR Ph', detail: 'Pay using the seller’s uploaded wallet QR Ph', mark: 'Q' },
 ];
 
 function emptyShippingAddress(user: User): ShippingAddress {
@@ -131,21 +136,27 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
     const [items, setItems] = React.useState<CheckoutLine[]>([]);
     const [quantityDrafts, setQuantityDrafts] = React.useState<Record<number, string>>({});
     const [quote, setQuote] = React.useState<CheckoutQuote | null>(null);
+    const [sellerDeliveryAvailable, setSellerDeliveryAvailable] = React.useState<boolean | null>(null);
+    const [availableDeliveryMethods, setAvailableDeliveryMethods] = React.useState<DeliveryMethod[]>(['SELF_PICKUP', 'STANDARD_DELIVERY']);
+    const [availablePaymentMethods, setAvailablePaymentMethods] = React.useState<PaymentMethod[]>(['COD']);
     const [loading, setLoading] = React.useState(true);
     const [quoteLoading, setQuoteLoading] = React.useState(false);
     const [submitting, setSubmitting] = React.useState(false);
     const [error, setError] = React.useState('');
     const [quoteRevision, setQuoteRevision] = React.useState(0);
     const [quoteUpdateNotice, setQuoteUpdateNotice] = React.useState('');
+    const [voucherCodes, setVoucherCodes] = React.useState<Record<number, string>>({});
+    const checkoutRequestRef = React.useRef<{ fingerprint: string; key: string } | null>(null);
 
     React.useEffect(() => {
         let active = true;
         setLoading(true);
         const itemsRequest = buyNow
-            ? api.get<{ listing: { id: number; name: string; quantity: number; pricing_type: 'PER_KILO' | 'PER_HEAD'; price_per_kilo?: string; price_per_head?: string; original_price?: string; current_price?: string; promotion?: { name: string } | null; images: { url: string }[] } }>(`/api/listings/${buyNow.listingId}`).then((response) => {
+            ? api.get<{ listing: { id: number; seller_id: number; name: string; quantity: number; pricing_type: 'PER_KILO' | 'PER_HEAD'; price_per_kilo?: string; price_per_head?: string; original_price?: string; current_price?: string; promotion?: { name: string } | null; images: { url: string }[] } }>(`/api/listings/${buyNow.listingId}`).then((response) => {
                 const listing = response.data.listing;
                 return [{
                     listing_id: listing.id,
+                    seller_id: listing.seller_id,
                     cart_item_id: null,
                     name: listing.name,
                     quantity: buyNow.quantity,
@@ -157,8 +168,9 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
                     image_url: listing.images[0]?.url ?? null,
                 } satisfies CheckoutLine];
             })
-            : api.get<{ items: { id: number; listing_id: number; quantity: number; unit_price: number; listing: { name: string; quantity: number; pricing_type: 'PER_KILO' | 'PER_HEAD'; original_price?: string; promotion?: { name: string } | null; images: { url: string; alt_text?: string | null }[] } | null }[] }>('/api/cart').then((response) => response.data.items.map((item): CheckoutLine => ({
+            : api.get<{ items: { id: number; listing_id: number; quantity: number; unit_price: number; listing: { seller_id: number; name: string; quantity: number; pricing_type: 'PER_KILO' | 'PER_HEAD'; original_price?: string; promotion?: { name: string } | null; images: { url: string; alt_text?: string | null }[] } | null }[] }>('/api/cart').then((response) => response.data.items.map((item): CheckoutLine => ({
                 listing_id: item.listing_id,
+                seller_id: item.listing?.seller_id ?? 0,
                 cart_item_id: item.id,
                 name: item.listing?.name ?? 'Listing unavailable',
                 quantity: item.quantity,
@@ -209,7 +221,11 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
             ...(buyNow
                 ? { listing_id: buyNow.listingId, quantity: items[0].quantity }
                 : { items: items.map((item) => ({ cart_item_id: item.cart_item_id, quantity: item.quantity })) }),
+            seller_vouchers: Object.entries(voucherCodes)
+                .filter(([, code]) => code.trim())
+                .map(([sellerId, code]) => ({ seller_id: Number(sellerId), code })),
             delivery_method: deliveryMethod,
+            payment_method: paymentMethod,
             ...(deliveryMethod !== 'SELF_PICKUP' ? {
                 latitude: shippingAddress.latitude,
                 longitude: shippingAddress.longitude,
@@ -224,7 +240,35 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
             } : {}),
         }).then((response) => {
             if (active) {
+                const nextDeliveryMethods = response.data.available_delivery_methods ?? [];
+                const nextPaymentMethods = response.data.available_payment_methods ?? [];
+                setAvailableDeliveryMethods(nextDeliveryMethods);
+                setAvailablePaymentMethods(nextPaymentMethods);
+                if (nextDeliveryMethods.length === 0) {
+                    setQuote(null);
+                    setError('No delivery method is available for every seller in your order.');
+                    return;
+                }
+                if (nextPaymentMethods.length === 0) {
+                    setQuote(null);
+                    setError('No payment method is available for every seller in your order.');
+                    return;
+                }
+                if (!nextDeliveryMethods.includes(deliveryMethod)) {
+                    setQuote(null);
+                    setDeliveryMethod(nextDeliveryMethods[0] ?? 'SELF_PICKUP');
+                    setQuoteUpdateNotice('Seller fulfillment options changed. Choose an available delivery method.');
+                    return;
+                }
+                if (!nextPaymentMethods.includes(paymentMethod)) {
+                    setQuote(null);
+                    setPaymentMethod(nextPaymentMethods[0] ?? 'COD');
+                    setQuoteUpdateNotice('The selected payment method is no longer available. Choose an available option.');
+                    return;
+                }
                 setQuote(response.data);
+                setSellerDeliveryAvailable(response.data.seller_delivery_available);
+                setQuoteUpdateNotice('');
                 setError('');
             }
         }).catch((requestError: any) => {
@@ -237,7 +281,7 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
             }
         }).finally(() => { if (active) setQuoteLoading(false); });
         return () => { active = false; };
-    }, [buyNow, deliveryMethod, items.map((item) => `${item.listing_id}:${item.quantity}`).join(','), locationConfirmed, shippingAddress.latitude, shippingAddress.longitude, shippingAddress.street_address, shippingAddress.address_line2, shippingAddress.barangay, shippingAddress.city_municipality, shippingAddress.province, shippingAddress.postal_code, quoteRevision]);
+    }, [buyNow, deliveryMethod, paymentMethod, items.map((item) => `${item.listing_id}:${item.quantity}`).join(','), locationConfirmed, shippingAddress.latitude, shippingAddress.longitude, shippingAddress.street_address, shippingAddress.address_line2, shippingAddress.barangay, shippingAddress.city_municipality, shippingAddress.province, shippingAddress.postal_code, quoteRevision, voucherCodes]);
 
     const subtotal = items.reduce((total, item) => total + item.quantity * item.unit_price, 0);
     const requiredAddress = deliveryMethod !== 'SELF_PICKUP';
@@ -252,7 +296,7 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
     };
     const checkoutValidation = useFormValidation(checkoutValues, {
         rules: {
-            phone_number: (value) => requiredAddress ? philippineMobileNumber(value) : null,
+            phone_number: (value) => philippineMobileNumber(value),
             city_municipality: (value) => requiredAddress ? required(value, 'City/Municipality') : null,
             barangay: (value) => requiredAddress ? required(value, 'Barangay') : null,
             postal_code: (value) => requiredAddress ? required(value, 'Postal code') : null,
@@ -263,7 +307,7 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
                 ? null
                 : requiredAddress
                     ? 'Pin your exact delivery location on the map so the delivery fee can be calculated.'
-                    : 'Pin or select your location so the seller-to-buyer route can be shown on your order.',
+                    : null,
         },
         fieldNameMap: {
             'shipping_address.phone_number': 'phone_number',
@@ -348,6 +392,8 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
             return Object.values(formValidation.errors)[0] ?? 'Review the highlighted checkout information.';
         }
         if (requiredAddress && !quote) return error || 'Delivery fees are not available yet. Check that the seller has saved a pickup location.';
+        if (!availableDeliveryMethods.includes(deliveryMethod)) return 'The selected delivery method is no longer available.';
+        if (!availablePaymentMethods.includes(paymentMethod)) return 'The selected payment method is no longer available.';
         return null;
     }
 
@@ -360,17 +406,26 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
         const submittedValues = { ...checkoutValues };
 
         if (paymentMethod === 'COD') {
-            const confirmed = await confirmAction({ title: 'Place your order?', text: 'The order will be sent to the seller for confirmation. Pay in cash when your livestock arrives or is collected.', confirmText: 'Place order' });
+            const cashInstructions = deliveryMethod === 'SELF_PICKUP'
+                ? 'Pay cash directly to the seller when you pick up the livestock.'
+                : deliveryMethod === 'SELLER_DELIVERY'
+                    ? 'Pay cash directly to the seller when they deliver the livestock.'
+                    : 'Pay cash to the rider when your livestock arrives.';
+            const confirmed = await confirmAction({ title: 'Place your order?', text: `The order will be sent to the seller for confirmation. ${cashInstructions}`, confirmText: 'Place order' });
             if (!confirmed) return;
         } else {
-            const confirmed = await confirmAction({ title: 'Continue to secure payment?', text: `Pay securely using ${paymentOptions.find((option) => option.value === paymentMethod)?.title} through PayMongo.`, confirmText: 'Continue to PayMongo' });
+            const confirmed = await confirmAction({
+                title: 'Place your order?',
+                text: `After the order is placed, use the seller’s ${paymentOptions.find((option) => option.value === paymentMethod)?.title} QR and upload your transfer proof. The seller must verify receipt before the order can proceed.`,
+                confirmText: 'Place order',
+            });
             if (!confirmed) return;
         }
 
         setSubmitting(true);
         setError('');
         try {
-            const response = await api.post<{ order: { id: number; order_reference: string }; checkout_url: string | null }>('/api/checkout', {
+            const requestBody = {
                 ...(buyNow
                     ? { listing_id: buyNow.listingId, quantity: items[0].quantity }
                     : { items: items.map((item) => ({ cart_item_id: item.cart_item_id, quantity: item.quantity })) }),
@@ -381,20 +436,31 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
                     delivery_quote_token: quote?.delivery_quote_token,
                 } : {}),
                 ...(!requiredAddress ? {
-                    buyer_location: {
-                        ...shippingAddress,
-                        latitude: shippingAddress.latitude,
-                        longitude: shippingAddress.longitude,
+                    buyer_contact: {
+                        recipient_name: user.name,
+                        phone_number: shippingAddress.phone_number,
                     },
                 } : {}),
-            });
-            if (response.data.checkout_url) {
-                window.location.assign(response.data.checkout_url);
-                return;
+                seller_vouchers: Object.entries(voucherCodes)
+                    .filter(([, code]) => code.trim())
+                    .map(([sellerId, code]) => ({ seller_id: Number(sellerId), code })),
+            };
+            const fingerprint = JSON.stringify(requestBody);
+            if (!checkoutRequestRef.current || checkoutRequestRef.current.fingerprint !== fingerprint) {
+                checkoutRequestRef.current = { fingerprint, key: crypto.randomUUID() };
             }
-            showSuccess(`Order ${response.data.order.order_reference} placed for seller confirmation.`);
+            const response = await api.post<{ order: { id: number; order_reference: string } }>('/api/checkout', {
+                ...requestBody,
+                idempotency_key: checkoutRequestRef.current.key,
+            });
+            showSuccess(paymentMethod === 'COD'
+                ? `Order ${response.data.order.order_reference} placed for seller confirmation.`
+                : `Order ${response.data.order.order_reference} placed. Open the order to pay using the seller QR and submit proof.`);
             onComplete(response.data.order.id, !buyNow);
         } catch (requestError: any) {
+            if (requestError.response?.status === 502) {
+                checkoutRequestRef.current = null;
+            }
             const fallbackMessage = requestError.userMessage
                 ?? requestError.response?.data?.errors?.delivery_location?.[0]
                 ?? requestError.response?.data?.message
@@ -430,16 +496,17 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
         {loading ? <LoadingSkeleton variant="detail" count={2} label="Loading checkout details" /> :         <div ref={checkoutValidationRef} className="buyer-checkout-layout">
             <section className="buyer-checkout-main">
                 <div className="buyer-checkout-section">
-                    <header><h2>Personal &amp; Shipping Information</h2><p>Enter your details and delivery address</p></header>
+                    <header><h2>Personal &amp; {requiredAddress ? 'Shipping' : 'Pickup'} Information</h2><p>{requiredAddress ? 'Enter your contact details and delivery address' : 'Provide a contact number; no buyer delivery address is needed for seller pickup'}</p></header>
                     <div className="buyer-checkout-form-card">
                         <h3>Personal Details</h3>
                         <div className="buyer-checkout-form-grid">
                             <label className="buyer-checkout-form-field">Full Name<input id="input-name" value={user.name} readOnly /></label>
                             <label className="buyer-checkout-form-field">Email Address<input id="input-email" type="email" value={user.email} readOnly /></label>
-                            <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Phone Number<input id="input-phone" name="phone_number" type="tel" inputMode="tel" value={shippingAddress.phone_number} onChange={(event) => updateAddress('phone_number', event.target.value)} placeholder="09XXXXXXXXX or +639XXXXXXXXX" aria-invalid={Boolean(checkoutValidation.errors.phone_number)} aria-describedby={checkoutValidation.errors.phone_number ? 'buyer-checkout-phone-error' : undefined} />{checkoutValidation.errors.phone_number && <span id="buyer-checkout-phone-error" className="field-error" role="status">{checkoutValidation.errors.phone_number}</span>}<small>Format: 09XXXXXXXXX or +639XXXXXXXXX</small></label>
+                            <label className="buyer-checkout-form-field buyer-checkout-form-field-full">Contact Phone Number<input id="input-phone" name="phone_number" type="tel" inputMode="tel" autoComplete="tel" required value={shippingAddress.phone_number} onChange={(event) => updateAddress('phone_number', event.target.value)} placeholder="09XXXXXXXXX or +639XXXXXXXXX" aria-invalid={Boolean(checkoutValidation.errors.phone_number)} aria-describedby={checkoutValidation.errors.phone_number ? 'buyer-checkout-phone-error' : undefined} />{checkoutValidation.errors.phone_number && <span id="buyer-checkout-phone-error" className="field-error" role="status">{checkoutValidation.errors.phone_number}</span>}<small>The seller needs this number to coordinate pickup or delivery. Format: 09XXXXXXXXX or +639XXXXXXXXX</small></label>
                         </div>
                     </div>
-                    <section className="buyer-checkout-addresses">
+                    {!requiredAddress && <aside className="buyer-checkout-instructions"><strong>Self Pick-up</strong><p>You will collect the livestock at the seller's saved location. Your home address and map pin are not shared or required.</p></aside>}
+                    <section className="buyer-checkout-addresses" hidden={!requiredAddress}>
                         <div className="buyer-checkout-subheading"><h3>Shipping Address</h3><div className="buyer-checkout-address-actions">
                             {addresses.length > 0 && <button type="button" className="buyer-checkout-muted-button" onClick={() => setShowSavedAddresses((visible) => !visible)}>{showSavedAddresses ? 'Hide' : 'Show'} Saved ({addresses.length})</button>}
                             <button type="button" className="buyer-checkout-muted-button" onClick={onManageAddresses}>Manage</button>
@@ -472,26 +539,45 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
                     </section>
                     <section className="buyer-checkout-choice-section">
                         <header><h2>Payment Method</h2><p>Choose how you want to pay</p></header>
-                        <fieldset className="buyer-checkout-payment"><legend>Select Payment Method</legend>{paymentOptions.map((option) => <label className={`buyer-checkout-choice${paymentMethod === option.value ? ' selected' : ''}`} key={option.value}>
+                        <fieldset className="buyer-checkout-payment"><legend>Select Payment Method</legend>{paymentOptions.filter((option) => availablePaymentMethods.includes(option.value)).map((option) => <label className={`buyer-checkout-choice${paymentMethod === option.value ? ' selected' : ''}`} key={option.value}>
                             <input type="radio" name="payment-method" checked={paymentMethod === option.value} onChange={() => setPaymentMethod(option.value)} />
                             <span className="buyer-checkout-choice-mark" aria-hidden="true">{option.mark}</span><span><strong>{option.title}</strong><small>{option.detail}</small></span>
-                            {option.value !== 'COD' && <span className="buyer-checkout-paymongo-mark">PayMongo</span>}
                         </label>)}</fieldset>
-                        {paymentMethod === 'COD' && <aside className="buyer-checkout-instructions"><strong>Cash on Delivery Instructions:</strong><ul><li>Prepare exact amount when livestock arrives</li><li>Inspect livestock before payment</li><li>Payment accepted in cash only</li></ul></aside>}
+                        <aside className="buyer-checkout-instructions">
+                            <strong>Payment method availability for this order:</strong>
+                            <ul className="buyer-checkout-payment-method-summary" aria-label="Payment method availability">
+                                {paymentOptions.map((option) => {
+                                    const available = availablePaymentMethods.includes(option.value);
+                                    const status = available
+                                        ? 'Available'
+                                        : quoteLoading
+                                            ? 'Checking seller settings...'
+                                            : quote
+                                                ? 'Unavailable — at least one seller must enable it and add its QR'
+                                                : 'Seller availability not verified';
+                                    return <li className={available ? '' : 'unavailable'} key={option.value}>
+                                        <span>{option.title}</span><small>{status}</small>
+                                    </li>;
+                                })}
+                            </ul>
+                            {paymentMethod === 'COD'
+                                ? <><strong>Cash payment instructions:</strong><ul><li>{deliveryMethod === 'SELF_PICKUP' ? 'Pay the seller directly at pickup' : deliveryMethod === 'SELLER_DELIVERY' ? 'Pay the seller directly at delivery' : 'Pay the rider at delivery'}</li><li>Inspect the livestock before confirming receipt</li><li>Payment is accepted in cash only</li></ul></>
+                                : <><strong>QR payment instructions:</strong><ul><li>Place your order, then open its details to view the seller’s saved QR</li><li>Verify the recipient and exact amount in your wallet before confirming</li><li>Upload the transfer receipt; the seller must verify the funds before fulfillment</li></ul></>}
+                        </aside>
                     </section>
                     <section className="buyer-checkout-choice-section">
                         <header><h2>Delivery Method</h2><p>Select how you want to receive your livestock</p></header>
                         <fieldset className="buyer-checkout-delivery"><legend>Delivery Method</legend>
                             <label className={`buyer-checkout-choice${deliveryMethod === 'SELF_PICKUP' ? ' selected' : ''}`}>
-                                <input type="radio" name="delivery-method" checked={deliveryMethod === 'SELF_PICKUP'} onChange={() => setDeliveryMethod('SELF_PICKUP')} />
+                                <input type="radio" name="delivery-method" checked={deliveryMethod === 'SELF_PICKUP'} disabled={!availableDeliveryMethods.includes('SELF_PICKUP')} onChange={() => setDeliveryMethod('SELF_PICKUP')} />
                                 <span className="buyer-checkout-choice-mark" aria-hidden="true">⌖</span><span><strong>Self Pick-up</strong><small>Pick up your order from the seller's location</small></span><b>FREE</b>
                             </label>
                             <label className={`buyer-checkout-choice${deliveryMethod === 'SELLER_DELIVERY' ? ' selected' : ''}`}>
-                                <input type="radio" name="delivery-method" checked={deliveryMethod === 'SELLER_DELIVERY'} onChange={() => setDeliveryMethod('SELLER_DELIVERY')} />
-                                <span className="buyer-checkout-choice-mark" aria-hidden="true">▣</span><span><strong>Seller's Delivery Service</strong><small>Delivered by the seller (if available)</small></span><b>{quoteLoading ? 'Calculating...' : quote ? peso(quote.shipping) : 'Varies'}</b>
+                                <input type="radio" name="delivery-method" checked={deliveryMethod === 'SELLER_DELIVERY'} disabled={sellerDeliveryAvailable !== true || !availableDeliveryMethods.includes('SELLER_DELIVERY')} onChange={() => setDeliveryMethod('SELLER_DELIVERY')} />
+                                <span className="buyer-checkout-choice-mark" aria-hidden="true">▣</span><span><strong>Seller's Delivery Service</strong><small>{sellerDeliveryAvailable === false ? 'Unavailable: at least one seller in your order has not enabled this service' : sellerDeliveryAvailable ? 'Delivered by the seller' : 'Checking seller availability...'}</small></span><b>{quoteLoading ? 'Calculating...' : quote && deliveryMethod === 'SELLER_DELIVERY' ? peso(quote.shipping) : 'Varies'}</b>
                             </label>
                             <label className={`buyer-checkout-choice${deliveryMethod === 'STANDARD_DELIVERY' ? ' selected' : ''}`}>
-                                <input type="radio" name="delivery-method" checked={deliveryMethod === 'STANDARD_DELIVERY'} onChange={() => setDeliveryMethod('STANDARD_DELIVERY')} />
+                                <input type="radio" name="delivery-method" checked={deliveryMethod === 'STANDARD_DELIVERY'} disabled={!availableDeliveryMethods.includes('STANDARD_DELIVERY')} onChange={() => setDeliveryMethod('STANDARD_DELIVERY')} />
                                 <span className="buyer-checkout-choice-mark" aria-hidden="true">➜</span><span><strong>Standard Delivery</strong><small>Regular delivery service (3-5 business days)</small></span><b>{quoteLoading ? 'Calculating...' : quote ? peso(quote.shipping) : 'Varies'}</b>
                             </label>
                         </fieldset>
@@ -520,8 +606,19 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
                     {quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity) && <small id={`quantity-error-${item.listing_id}`} className="field-error" role="status">{quantityDraftError(quantityDrafts[item.listing_id], item.available_quantity)}</small>}</label><small>{item.quantity} × {peso(item.unit_price)} = {peso(item.quantity * item.unit_price)}</small></span>
                     <strong>{peso(item.quantity * item.unit_price)}</strong>
                 </article>)}</div>
+                {Array.from(new Set(items.map((item) => item.seller_id).filter((sellerId) => sellerId > 0))).map((sellerId) => <label className="buyer-checkout-form-field buyer-checkout-voucher" key={sellerId}>
+                    Seller {sellerId} voucher code
+                    <input
+                        autoComplete="off"
+                        maxLength={40}
+                        value={voucherCodes[sellerId] ?? ''}
+                        onChange={(event) => setVoucherCodes((current) => ({ ...current, [sellerId]: event.target.value }))}
+                        placeholder="Enter shop voucher"
+                    />
+                </label>)}
                 <h3 className="buyer-checkout-summary-heading">Order Summary</h3>
                 <div className="buyer-checkout-total-row"><span>Subtotal</span><strong>{peso(quote?.subtotal ?? subtotal)}</strong></div>
+                {quote && Number(quote.discount) > 0 && <div className="buyer-checkout-total-row"><span>Seller vouchers</span><strong>−{peso(quote.discount)}</strong></div>}
                 <div className="buyer-checkout-total-row"><span>Shipping</span><strong>{deliveryMethod === 'SELF_PICKUP' ? 'FREE' : quoteLoading ? 'Calculating...' : quote ? peso(quote.shipping) : '—'}</strong></div>
                 {quote && Number(quote.fees) > 0 && <div className="buyer-checkout-total-row"><span>Taxes &amp; service fees</span><strong>{peso(quote.fees)}</strong></div>}
                 <div className="buyer-checkout-total-row buyer-checkout-grand-total"><span>Total Amount</span><strong>{peso(quote?.total ?? subtotal)}</strong></div>
@@ -529,7 +626,7 @@ export function CheckoutPage({ user, buyNow, onCancel, onManageAddresses, onComp
                 {quoteUpdateNotice && <p className="buyer-checkout-hint" role="status">{quoteUpdateNotice}</p>}
                 <p className="buyer-checkout-included">Includes all applicable taxes and fees</p>
                 {error && <p className="buyer-checkout-error" role="alert">{error}</p>}
-                <button className="buyer-checkout-primary buyer-checkout-submit" type="button" disabled={submitting || quoteLoading || (requiredAddress && !quote)} onClick={placeOrder}>{submitting ? 'Processing checkout...' : paymentMethod === 'COD' ? 'Place Order (COD)' : `Continue to PayMongo · ${paymentOptions.find((option) => option.value === paymentMethod)?.title}`}</button>
+                <button className="buyer-checkout-primary buyer-checkout-submit" type="button" disabled={submitting || quoteLoading || !quote || (requiredAddress && !locationConfirmed)} onClick={placeOrder}>{submitting ? 'Processing checkout...' : paymentMethod === 'COD' ? 'Place Order (COD)' : `Place order · ${paymentOptions.find((option) => option.value === paymentMethod)?.title}`}</button>
             </aside>
         </div>}
     </main>;

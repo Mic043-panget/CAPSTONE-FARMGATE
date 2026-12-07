@@ -9,6 +9,7 @@ use App\Jobs\SendOrderStatusEmail;
 use App\Models\Delivery;
 use App\Models\LivestockListing;
 use App\Models\Order;
+use App\Models\OrderFulfillment;
 use App\Models\OrderStatusEmailDelivery;
 use App\Models\RiderOffer;
 use App\Models\User;
@@ -59,6 +60,14 @@ class OrderWorkflowService
 
         if (! $ownsOrder) {
             abort(403, 'You are not authorized to update this order.');
+        }
+
+        if (in_array($order->delivery_method, ['SELF_PICKUP', 'SELLER_DELIVERY'], true)) {
+            if (in_array($nextStatus, [OrderStatus::FULFILLING, OrderStatus::COMPLETED], true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['Direct orders must use the seller handover and buyer receipt confirmation actions.'],
+                ]);
+            }
         }
 
         if ($nextStatus === OrderStatus::CANCELLED) {
@@ -128,12 +137,26 @@ class OrderWorkflowService
                     && $lockedOrder->payment_method !== 'COD'
                     && $lockedOrder->payment_status !== 'PAID',
                 409,
-                'This online payment has not been confirmed by PayMongo yet.',
+                'The seller must confirm receipt of this QR payment before the order can proceed.',
             );
 
             $fromStatus = $lockedOrder->status;
             $lockedOrder->status = $nextStatus;
             $lockedOrder->save();
+            if ($nextStatus === OrderStatus::READY_FOR_PICKUP
+                && in_array($lockedOrder->delivery_method, ['SELF_PICKUP', 'SELLER_DELIVERY'], true)) {
+                $fulfillment = OrderFulfillment::query()
+                    ->where('order_id', $lockedOrder->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+                abort_unless($fulfillment->status === 'PENDING', 409, 'Direct fulfillment is not pending readiness.');
+                $fulfillment->forceFill(['status' => 'READY'])->save();
+                $lockedOrder->activities()->create([
+                    'actor_id' => $actor->id,
+                    'activity_key' => 'DIRECT_ORDER_READY',
+                    'details' => 'The seller marked the order ready for direct handover.',
+                ]);
+            }
             if (in_array($nextStatus, [OrderStatus::CANCELLED, OrderStatus::REJECTED], true)) {
                 if ($delivery) {
                     $this->cancelDelivery($delivery, $actor, $reason ?? 'Order '.$nextStatus->value.'.');
@@ -251,6 +274,7 @@ class OrderWorkflowService
         return DB::transaction(function () use ($order, $actor, $reason): Order {
             $lockedOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
             abort_unless(in_array($actor->role, [Role::ADMIN, Role::RIDER], true), 403);
+            abort_unless($lockedOrder->delivery_method === 'STANDARD_DELIVERY', 422, 'Only standard rider deliveries can use rider-verified completion.');
             abort_unless($lockedOrder->status === OrderStatus::FULFILLING, 409, 'Only a fulfilling order can be completed after delivery.');
             abort_unless(
                 $lockedOrder->payment_method === 'COD' || $lockedOrder->payment_status === 'PAID',

@@ -63,6 +63,7 @@ class OrderLifecycleTest extends TestCase
         ]);
 
         $checkout = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-order-lifecycle-001',
             'listing_id' => $listing->id,
             'quantity' => 1,
             'delivery_method' => 'STANDARD_DELIVERY',

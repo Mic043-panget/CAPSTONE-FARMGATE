@@ -71,6 +71,15 @@ return [
             'report' => true,
         ],
 
+        'seller_private' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/seller-media'),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => true,
+            'report' => true,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

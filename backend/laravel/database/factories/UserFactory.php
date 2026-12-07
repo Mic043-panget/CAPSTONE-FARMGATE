@@ -29,6 +29,7 @@ class UserFactory extends Factory
             'name' => fake()->name(),
             'email' => fake()->unique()->safeEmail(),
             'role' => Role::BUYER,
+            'requires_verification_for_publication' => false,
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),
             'password_set_at' => now(),

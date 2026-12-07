@@ -41,6 +41,8 @@ class CartController extends Controller
         $item = DB::transaction(function () use ($request, $data): CartItem {
             $listing = LivestockListing::query()->lockForUpdate()->findOrFail($data['listing_id']);
             abort_unless($listing->status === ListingStatus::ACTIVE, 409);
+            abort_unless($listing->isPubliclyVisible(), 404, 'This listing is not available.');
+            abort_unless($listing->seller?->canAcceptOrders(), 409, 'This seller is temporarily not accepting new orders.');
             $cart = $request->user()->cart()->withTrashed()->first();
             if (! $cart) {
                 $cart = $request->user()->cart()->create(['user_id' => $request->user()->id]);
@@ -85,6 +87,8 @@ class CartController extends Controller
             $item = CartItem::query()->where('cart_id', $cart->id)->lockForUpdate()->findOrFail($cartItem->id);
             $listing = LivestockListing::query()->lockForUpdate()->findOrFail($item->listing_id);
             abort_unless($listing->status === ListingStatus::ACTIVE, 409);
+            abort_unless($listing->isPubliclyVisible(), 404, 'This listing is not available.');
+            abort_unless($listing->seller?->canAcceptOrders(), 409, 'This seller is temporarily not accepting new orders.');
             abort_if($data['quantity'] > $listing->quantity, 422, 'The requested quantity is no longer available.');
             $item->update([
                 'quantity' => $data['quantity'],
@@ -107,7 +111,9 @@ class CartController extends Controller
 
     private function payload(Cart $cart): array
     {
-        $items = $cart->items()->with('listing.category', 'listing.images')->get();
+        $items = $cart->items()->with('listing.category', 'listing.images', 'listing.seller.sellerProfile')->get()
+            ->reject(fn (CartItem $item): bool => $item->listing && ! $item->listing->isPubliclyVisible())
+            ->values();
         app(PromotionPricingService::class)->attach($items->pluck('listing')->filter());
         $payloadItems = $items->map(function (CartItem $item): array {
             $listing = $item->listing;
@@ -122,6 +128,7 @@ class CartController extends Controller
                 'unit_price' => $unitPrice,
                 'listing' => $listing ? [
                     'id' => $listing->id,
+                    'seller_id' => $listing->seller_id,
                     'name' => $listing->name,
                     'status' => $listing->status->value,
                     'quantity' => $listing->quantity,

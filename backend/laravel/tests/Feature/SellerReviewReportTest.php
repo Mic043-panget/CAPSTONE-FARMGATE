@@ -51,6 +51,7 @@ class SellerReviewReportTest extends TestCase
         $this->actingAs($seller)->getJson('/api/seller/reviews')
             ->assertOk()
             ->assertJsonPath('reviews.data.0.review_reference', $review->review_reference)
+            ->assertJsonPath('review_total', 1)
             ->assertJsonPath('reviews.data.0.seller_report_status', null);
     }
 

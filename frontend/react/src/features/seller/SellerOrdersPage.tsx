@@ -1,7 +1,7 @@
 import React from 'react';
 import { flushSync } from 'react-dom';
-import api from '../../lib/api';
-import { confirmAction, showSuccess } from '../../lib/alerts';
+import api, { initializeCsrf } from '../../lib/api';
+import { confirmAction, showError, showSuccess } from '../../lib/alerts';
 import { Pagination } from '../../shared/components/Pagination';
 import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { ExpandableFilters } from '../../shared/components/ExpandableFilters';
@@ -10,6 +10,9 @@ import { DeliveryTrackingPanel } from '../shared/DeliveryTrackingPanel';
 import { FarmgateDetailDialog } from '../shared/FarmgateDetailDialog';
 import { downloadReceipt } from '../../shared/downloadReceipt';
 import { ViewDetailsAction } from '../../shared/components/Button';
+import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
+import { compressDeliveryProofImage } from '../../shared/imageCompression';
+import { PrivateFileViewer } from '../shared/PrivateFileViewer';
 
 type SellerOrder = {
     id: number;
@@ -33,10 +36,42 @@ type SellerOrder = {
         address?: string | null;
         latitude?: number | string | null;
         longitude?: number | string | null;
+        pickup_barangay?: string | null;
+        pickup_city_municipality?: string | null;
+        pickup_province?: string | null;
+        pickup_instructions?: string | null;
+    } | null;
+    fulfillment?: {
+        status: string;
+        seller_delivery_started_at?: string | null;
+        handed_over_at?: string | null;
+        recipient_name?: string | null;
+        proof_captured_at?: string | null;
+        proof_recorded_at?: string | null;
+        proof_url?: string | null;
+        proof_mime_type?: string | null;
+        delivery_notes?: string | null;
+        seller_can_start_delivery?: boolean;
+        seller_can_handover_pickup?: boolean;
+        seller_can_submit_delivery_proof?: boolean;
+    } | null;
+    seller_cash_collection?: {
+        amount_cents: number;
+        reference: string;
+        settlement_status: string;
+        collected_at: string;
     } | null;
     delivery_method?: string | null;
     payment_method?: string | null;
     payment_status?: string | null;
+    payment_proof?: {
+        id: number;
+        status: string;
+        submitted_at: string;
+        reviewed_at?: string | null;
+        rejection_reason?: string | null;
+        image_url: string;
+    } | null;
     shipping_address?: {
         recipient_name?: string;
         phone_number?: string;
@@ -92,6 +127,34 @@ type SellerOrder = {
         } | null;
     } | null;
 };
+type SellerDeliveryProfile = {
+    latitude: number | null;
+    longitude: number | null;
+    pickup_location_confirmed: boolean;
+    pickup_barangay: string | null;
+    pickup_city_municipality: string | null;
+    pickup_province: string | null;
+    pickup_instructions: string | null;
+    seller_delivery_enabled: boolean;
+};
+
+function SellerDeliveryAction({ order, onOpen }: { order: SellerOrder; onOpen: (orderId: number) => void }) {
+    if (order.delivery_method !== 'SELLER_DELIVERY' || !order.fulfillment) return null;
+
+    return <button
+        className="seller-order-delivery-action"
+        type="button"
+        aria-label={`Open seller delivery for order ${order.order_reference}`}
+        title="Delivery"
+        onClick={() => onOpen(order.id)}
+    >
+        <svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="7.5" cy="23.5" r="4" /><circle cx="24.5" cy="23.5" r="4" />
+            <path d="M7.5 23.5h5l3.2-6.5h4.8l4 6.5h-4.4l-2.4-2.8h-4.3m2.3-3.7-2.2-3h5.4l2.1 3m6.3 6.5 2.2-9m-2.2 0h3.8m-11.2 5.5h3" />
+        </svg>
+        <span>Delivery</span>
+    </button>;
+}
 
 const orderStatuses = [
     'PENDING_CONFIRMATION',
@@ -125,7 +188,20 @@ function amount(value: string | number | undefined): string {
     return currency.format(Number(value ?? 0));
 }
 
+function hasValidSellerPickupLocation(profile: SellerDeliveryProfile): boolean {
+    if (!profile.pickup_location_confirmed || profile.latitude === null || profile.longitude === null) return false;
+    return Number.isFinite(profile.latitude) && profile.latitude >= -90 && profile.latitude <= 90
+        && Number.isFinite(profile.longitude) && profile.longitude >= -180 && profile.longitude <= 180
+        && !(profile.latitude === 0 && profile.longitude === 0);
+}
+
 function orderAddress(order: SellerOrder): string {
+    if (order.delivery_method === 'SELF_PICKUP') {
+        const snapshot = order.seller_location_snapshot;
+        return snapshot?.address
+            || [snapshot?.pickup_barangay, snapshot?.pickup_city_municipality, snapshot?.pickup_province].filter(Boolean).join(', ')
+            || 'Seller pickup location not recorded.';
+    }
     const address = order.shipping_address;
     if (!address) return order.delivery_method === 'SELF_PICKUP' ? 'Buyer will pick up' : 'No delivery address was saved.';
     return [
@@ -155,14 +231,17 @@ function OrderDetailIcon({ kind }: { kind: 'buyer' | 'livestock' | 'date' }) {
     </svg>;
 }
 
-export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, onInitialOrderHandled }: {
+export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, initialActionFilter, onInitialOrderHandled, onInitialActionFilterHandled }: {
     onNavigationCountsChanged?: () => Promise<void>;
     initialOrderId?: number | null;
+    initialActionFilter?: 'to-confirm' | 'to-prepare' | 'completed' | null;
     onInitialOrderHandled?: () => void;
+    onInitialActionFilterHandled?: () => void;
 }) {
     const [orders, setOrders] = React.useState<SellerOrder[]>([]);
     const [selectedOrder, setSelectedOrder] = React.useState<SellerOrder | null>(null);
     const [statusFilter, setStatusFilter] = React.useState('');
+    const [actionFilter, setActionFilter] = React.useState(initialActionFilter ?? '');
     const [search, setSearch] = React.useState('');
     const [sort, setSort] = React.useState<OrderSort>('newest');
     const [dateRange, setDateRange] = React.useState<OrderDateRange>('all');
@@ -176,10 +255,25 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
     const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState('');
     const [detailsError, setDetailsError] = React.useState('');
+    const [fulfillmentError, setFulfillmentError] = React.useState('');
+    const [sellerDeliveryModalOnly, setSellerDeliveryModalOnly] = React.useState(false);
     const [pickupCode, setPickupCode] = React.useState<{ code: string } | null>(null);
     const [pickupCodeLoading, setPickupCodeLoading] = React.useState(false);
     const [pickupCodeError, setPickupCodeError] = React.useState('');
+    const [sellerDeliveryPhoto, setSellerDeliveryPhoto] = React.useState<File | null>(null);
+    const [sellerDeliveryPhotoCompressing, setSellerDeliveryPhotoCompressing] = React.useState(false);
+    const [sellerDeliveryRecipient, setSellerDeliveryRecipient] = React.useState('');
+    const [sellerDeliveryNotes, setSellerDeliveryNotes] = React.useState('');
+    const [sellerPaymentReceived, setSellerPaymentReceived] = React.useState(false);
+    const [livestockHandedOver, setLivestockHandedOver] = React.useState(false);
+    const [sellerDeliveryProfile, setSellerDeliveryProfile] = React.useState<SellerDeliveryProfile | null>(null);
+    const [sellerDeliveryEnabled, setSellerDeliveryEnabled] = React.useState(false);
+    const [sellerDeliveryProfileLoading, setSellerDeliveryProfileLoading] = React.useState(true);
+    const [sellerDeliverySaving, setSellerDeliverySaving] = React.useState(false);
+    const [sellerDeliveryError, setSellerDeliveryError] = React.useState('');
     const sellerReceiptRef = React.useRef<HTMLElement>(null);
+    const sellerDeliveryPhotoInputRef = React.useRef<HTMLInputElement>(null);
+    const sellerDeliveryPhotoCompressionRef = React.useRef(0);
 
     const refreshOrders = React.useCallback(async () => {
         setLoading(true);
@@ -200,20 +294,53 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
     }, [refreshOrders]);
 
     React.useEffect(() => {
+        if (initialActionFilter) onInitialActionFilterHandled?.();
+    }, [initialActionFilter, onInitialActionFilterHandled]);
+
+    React.useEffect(() => {
+        let active = true;
+        api.get<{ profile: SellerDeliveryProfile }>('/api/seller/profile')
+            .then((response) => {
+                if (!active) return;
+                const profile = response.data.profile;
+                setSellerDeliveryProfile(profile);
+                setSellerDeliveryEnabled(profile.seller_delivery_enabled && hasValidSellerPickupLocation(profile));
+            })
+            .catch((requestError: any) => {
+                if (active) setSellerDeliveryError(requestError.userMessage ?? requestError.response?.data?.message ?? 'Seller delivery availability could not be loaded.');
+            })
+            .finally(() => {
+                if (active) setSellerDeliveryProfileLoading(false);
+            });
+        return () => { active = false; };
+    }, []);
+
+    React.useEffect(() => {
         if (initialOrderId === undefined || initialOrderId === null || loading) return;
         void openOrder(initialOrderId);
         onInitialOrderHandled?.();
     }, [initialOrderId, loading, onInitialOrderHandled]);
 
-    async function openOrder(orderId: number): Promise<boolean> {
+    async function openOrder(orderId: number, deliveryModalOnly = false): Promise<boolean> {
+        sellerDeliveryPhotoCompressionRef.current += 1;
+        setSellerDeliveryModalOnly(deliveryModalOnly);
         setSelectedOrder(orders.find((order) => order.id === orderId) ?? null);
         setPickupCode(null);
         setPickupCodeError('');
+        setSellerDeliveryPhoto(null);
+        setSellerDeliveryPhotoCompressing(false);
+        if (sellerDeliveryPhotoInputRef.current) sellerDeliveryPhotoInputRef.current.value = '';
+        setSellerDeliveryRecipient('');
+        setSellerDeliveryNotes('');
+        setSellerPaymentReceived(false);
+        setLivestockHandedOver(false);
         setDetailsLoading(true);
         setDetailsError('');
+        setFulfillmentError('');
         try {
             const response = await api.get<{ order: SellerOrder }>(`/api/orders/${orderId}`);
             setSelectedOrder(response.data.order);
+            setSellerDeliveryRecipient(response.data.order.shipping_address?.recipient_name ?? response.data.order.buyer?.name ?? '');
             setRejectReason('');
             return true;
         } catch (requestError: any) {
@@ -222,6 +349,89 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
         } finally {
             setDetailsLoading(false);
         }
+    }
+
+    async function reviewPaymentProof(action: 'approve' | 'reject') {
+        const proof = selectedOrder?.payment_proof;
+        if (!selectedOrder || !proof || proof.status !== 'PENDING' || saving) return;
+        if (action === 'approve') {
+            let confirmed: boolean;
+            try {
+                confirmed = await confirmAction({
+                    title: 'Confirm QR payment received?',
+                    text: 'Approve only after checking your wallet and confirming the full order amount has arrived. This marks the order paid.',
+                    confirmText: 'I verified the funds',
+                });
+            } catch {
+                setDetailsError('The confirmation dialog could not be opened. Try again.');
+                return;
+            }
+            if (!confirmed) return;
+        }
+
+        let reason: string | undefined;
+        if (action === 'reject') {
+            try {
+                const { default: Swal } = await import('sweetalert2');
+                const result = await Swal.fire({
+                    title: 'Why are you rejecting this proof?',
+                    input: 'textarea',
+                    inputLabel: 'Explain what the buyer should correct',
+                    inputAttributes: { maxlength: '500', 'aria-label': 'Payment proof rejection reason' },
+                    inputValidator: (value) => !value?.trim() || value.trim().length < 8
+                        ? 'Enter a clear reason with at least 8 characters.'
+                        : undefined,
+                    showCancelButton: true,
+                    confirmButtonText: 'Reject proof',
+                    cancelButtonText: 'Cancel',
+                    reverseButtons: true,
+                    focusCancel: true,
+                    buttonsStyling: false,
+                    customClass: {
+                        popup: 'farmgate-swal-popup',
+                        title: 'farmgate-swal-title',
+                        htmlContainer: 'farmgate-swal-text',
+                        actions: 'farmgate-swal-actions',
+                        confirmButton: 'farmgate-swal-confirm danger',
+                        cancelButton: 'farmgate-swal-cancel',
+                    },
+                });
+                if (!result.isConfirmed || typeof result.value !== 'string') return;
+                reason = result.value.trim();
+            } catch {
+                setDetailsError('The rejection dialog could not be opened. Try again.');
+                return;
+            }
+        }
+
+        setSaving(true);
+        setDetailsError('');
+        try {
+            const response = action === 'approve'
+                ? await api.post<{ order: SellerOrder }>(`/api/orders/${selectedOrder.id}/payment-proofs/${proof.id}/approve`, { funds_received_confirmed: true })
+                : await api.post<{ order: SellerOrder }>(`/api/orders/${selectedOrder.id}/payment-proofs/${proof.id}/reject`, { reason });
+            setSelectedOrder((current) => current && response.data.order ? {
+                ...current,
+                payment_status: response.data.order.payment_status,
+                payment_proof: response.data.order.payment_proof,
+            } : current);
+            showSuccess(action === 'approve' ? 'Payment confirmed. The order can now proceed.' : 'Payment proof rejected. The buyer can submit corrected proof.');
+            await refreshOrders();
+            await onNavigationCountsChanged?.();
+        } catch (requestError: any) {
+            const message = requestError.userMessage ?? requestError.response?.data?.message ?? 'Payment proof could not be reviewed.';
+            setDetailsError(message);
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    function closeOrderModal() {
+        sellerDeliveryPhotoCompressionRef.current += 1;
+        setSelectedOrder(null);
+        setSellerDeliveryModalOnly(false);
+        setSellerDeliveryPhoto(null);
+        setSellerDeliveryPhotoCompressing(false);
     }
 
     async function issuePickupCode() {
@@ -357,8 +567,199 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
         }
     }
 
+    async function toggleSellerDeliveryService() {
+        if (!sellerDeliveryProfile || !hasValidSellerPickupLocation(sellerDeliveryProfile) || sellerDeliveryProfileLoading || sellerDeliverySaving) return;
+        const nextEnabled = !sellerDeliveryEnabled;
+        setSellerDeliverySaving(true);
+        setSellerDeliveryError('');
+        try {
+            await initializeCsrf();
+            const response = await api.put<{ profile: SellerDeliveryProfile }>('/api/seller/profile/location', {
+                latitude: sellerDeliveryProfile.latitude,
+                longitude: sellerDeliveryProfile.longitude,
+                pickup_barangay: sellerDeliveryProfile.pickup_barangay,
+                pickup_city_municipality: sellerDeliveryProfile.pickup_city_municipality,
+                pickup_province: sellerDeliveryProfile.pickup_province,
+                pickup_instructions: sellerDeliveryProfile.pickup_instructions,
+                seller_delivery_enabled: nextEnabled,
+            });
+            const updatedProfile = response.data.profile;
+            setSellerDeliveryProfile(updatedProfile);
+            setSellerDeliveryEnabled(updatedProfile.seller_delivery_enabled && hasValidSellerPickupLocation(updatedProfile));
+            showSuccess(updatedProfile.seller_delivery_enabled
+                ? 'Seller delivery is now available at checkout.'
+                : 'Seller delivery is turned off and unavailable at checkout.');
+        } catch (requestError: any) {
+            setSellerDeliveryError(requestError.userMessage ?? requestError.response?.data?.message ?? 'Seller delivery availability could not be updated.');
+        } finally {
+            setSellerDeliverySaving(false);
+        }
+    }
+
+    function reportFulfillmentError(message: string) {
+        setFulfillmentError(message);
+        showError(message);
+    }
+
+    async function performDirectFulfillmentAction(
+        endpoint: string,
+        body: FormData | Record<string, boolean> | undefined,
+        successMessage: string,
+    ): Promise<boolean> {
+        if (!selectedOrder || saving) return false;
+        const orderId = selectedOrder.id;
+        setSaving(true);
+        setError('');
+        setFulfillmentError('');
+        try {
+            await api.post(`/api/orders/${orderId}/${endpoint}`, body);
+            showSuccess(successMessage);
+            await refreshOrders();
+            await openOrder(orderId, sellerDeliveryModalOnly);
+            await onNavigationCountsChanged?.();
+            return true;
+        } catch (requestError: any) {
+            reportFulfillmentError(requestError.userMessage ?? requestError.response?.data?.message ?? 'The fulfillment update could not be saved.');
+            return false;
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    async function startSellerDelivery() {
+        if (!selectedOrder?.fulfillment?.seller_can_start_delivery || saving) return;
+        try {
+            const confirmed = await confirmAction({
+                title: `Start delivery for ${selectedOrder.order_reference}?`,
+                text: 'This records that you have taken responsibility for delivering the order. The buyer will confirm receipt after handover.',
+                confirmText: 'Start seller delivery',
+            });
+            if (!confirmed) return;
+        } catch {
+            setFulfillmentError('The confirmation dialog could not be opened. Try again.');
+            return;
+        }
+        await performDirectFulfillmentAction('seller-delivery/start', undefined, 'Seller delivery started.');
+    }
+
+    async function handOverPickup() {
+        if (!selectedOrder?.fulfillment?.seller_can_handover_pickup || saving) return;
+        if (selectedOrder.payment_method === 'COD' && !sellerPaymentReceived) {
+            setFulfillmentError('Confirm that the buyer paid cash to you before recording pickup.');
+            return;
+        }
+        try {
+            const confirmed = await confirmAction({
+                title: `Record pickup handover for ${selectedOrder.order_reference}?`,
+                text: selectedOrder.payment_method === 'COD'
+                    ? 'This records that you handed over the livestock and received the order total in cash. The buyer must still confirm receipt.'
+                    : 'This records that you handed over the livestock. The buyer must still confirm receipt.',
+                confirmText: 'Record handover',
+            });
+            if (!confirmed) return;
+        } catch {
+            setFulfillmentError('The confirmation dialog could not be opened. Try again.');
+            return;
+        }
+        const saved = await performDirectFulfillmentAction('seller-pickup/handover', {
+            payment_received: sellerPaymentReceived,
+        }, 'Pickup handover recorded.');
+        if (saved) setSellerPaymentReceived(false);
+    }
+
+    async function submitSellerDeliveryProof(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!selectedOrder?.fulfillment?.seller_can_submit_delivery_proof || saving || sellerDeliveryPhotoCompressing) return;
+        if (!sellerDeliveryPhoto) {
+            reportFulfillmentError('Choose a delivery photo before submitting proof.');
+            return;
+        }
+        const uploadError = imageUploadError(sellerDeliveryPhoto);
+        if (uploadError) {
+            reportFulfillmentError(uploadError);
+            return;
+        }
+        if (sellerDeliveryRecipient.trim().length < 2) {
+            reportFulfillmentError('Enter the name of the person who received the livestock.');
+            return;
+        }
+        if (!livestockHandedOver) {
+            reportFulfillmentError('Confirm that the livestock was physically handed to the buyer or their authorized recipient.');
+            return;
+        }
+        if (selectedOrder.payment_method === 'COD' && !sellerPaymentReceived) {
+            reportFulfillmentError('Confirm that you received the cash payment before completing delivery.');
+            return;
+        }
+        try {
+            const confirmed = await confirmAction({
+                title: `Submit delivery evidence for ${selectedOrder.order_reference}?`,
+                text: 'This submits the handover photo and recipient details as private delivery evidence. Confirm only if the livestock was handed over and any COD payment was received.',
+                confirmText: 'Submit evidence',
+            });
+            if (!confirmed) return;
+        } catch {
+            reportFulfillmentError('The confirmation dialog could not be opened. Try again.');
+            return;
+        }
+        const body = new FormData();
+        body.append('photo', sellerDeliveryPhoto);
+        body.append('recipient_name', sellerDeliveryRecipient.trim());
+        body.append('captured_at', new Date(sellerDeliveryPhoto.lastModified).toISOString());
+        body.append('notes', sellerDeliveryNotes.trim());
+        body.append('payment_received', sellerPaymentReceived ? '1' : '0');
+        body.append('livestock_delivered', '1');
+        const saved = await performDirectFulfillmentAction('seller-delivery/proof', body, 'Delivery evidence submitted.');
+        if (saved) {
+            setSellerDeliveryPhoto(null);
+            if (sellerDeliveryPhotoInputRef.current) sellerDeliveryPhotoInputRef.current.value = '';
+            setSellerDeliveryNotes('');
+            setSellerPaymentReceived(false);
+            setLivestockHandedOver(false);
+        }
+    }
+
+    async function chooseSellerDeliveryPhoto(file: File | null) {
+        const requestId = ++sellerDeliveryPhotoCompressionRef.current;
+        setSellerDeliveryPhoto(null);
+        setSellerDeliveryPhotoCompressing(false);
+        if (file) {
+            const validationError = imageUploadError(file);
+            if (validationError) {
+                if (sellerDeliveryPhotoInputRef.current) sellerDeliveryPhotoInputRef.current.value = '';
+                setFulfillmentError(validationError);
+                showError(validationError);
+                return;
+            }
+        }
+        setFulfillmentError('');
+        if (!file) return;
+
+        setSellerDeliveryPhotoCompressing(true);
+        try {
+            const compressedPhoto = await compressDeliveryProofImage(file);
+            if (requestId === sellerDeliveryPhotoCompressionRef.current) {
+                setSellerDeliveryPhoto(compressedPhoto);
+            }
+        } catch (compressionError: unknown) {
+            if (requestId !== sellerDeliveryPhotoCompressionRef.current) return;
+            const message = compressionError instanceof Error
+                ? compressionError.message
+                : 'The delivery photo could not be compressed. Choose another image and try again.';
+            reportFulfillmentError(message);
+            if (sellerDeliveryPhotoInputRef.current) sellerDeliveryPhotoInputRef.current.value = '';
+        } finally {
+            if (requestId === sellerDeliveryPhotoCompressionRef.current) {
+                setSellerDeliveryPhotoCompressing(false);
+            }
+        }
+    }
+
     const filteredOrders = orders.filter((order) => {
         if (statusFilter && order.status !== statusFilter) return false;
+        if (actionFilter === 'to-confirm' && order.status !== 'PENDING_CONFIRMATION') return false;
+        if (actionFilter === 'to-prepare' && !['CONFIRMED', 'PREPARING'].includes(order.status)) return false;
+        if (actionFilter === 'completed' && order.status !== 'COMPLETED') return false;
         const orderDate = new Date(order.created_at);
         if (dateRange === '7' || dateRange === '30') {
             const start = new Date();
@@ -411,7 +812,12 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
     const lastPage = Math.max(1, Math.ceil(sortedOrders.length / ordersPerPage));
     const visibleOrders = sortedOrders.slice((page - 1) * ordersPerPage, page * ordersPerPage);
     const pendingCount = orders.filter((order) => order.status === 'PENDING_CONFIRMATION').length;
-    const deliveredCount = orders.filter((order) => order.delivery?.status === 'DELIVERED').length;
+    const deliveredCount = orders.filter((order) =>
+        order.delivery?.status === 'DELIVERED'
+        || order.status === 'COMPLETED'
+        || ((order.delivery_method === 'SELLER_DELIVERY' || order.delivery_method === 'SELF_PICKUP')
+            && order.fulfillment?.status === 'AWAITING_BUYER_CONFIRMATION')
+    ).length;
     const confirmedCount = orders.filter((order) => order.status === 'CONFIRMED').length;
     const summaryUnavailable = (loading || Boolean(error)) && orders.length === 0;
     React.useEffect(() => {
@@ -433,11 +839,75 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
     const shopAddress = selectedOrder?.seller_location_snapshot?.address
         || selectedOrder?.seller?.seller_profile?.address;
     const shopPhone = selectedOrder?.seller?.seller_profile?.phone;
+    const sellerDeliveryHasLocation = sellerDeliveryProfile !== null && hasValidSellerPickupLocation(sellerDeliveryProfile);
+    const sellerDeliveryButtonLabel = sellerDeliveryProfileLoading
+        ? 'Loading seller delivery service'
+        : sellerDeliverySaving
+            ? 'Saving seller delivery service'
+            : `Seller delivery service ${sellerDeliveryEnabled ? 'on' : 'off'}`;
+    const directFulfillmentSection = selectedOrder?.fulfillment ? (
+        <section id="seller-direct-fulfillment-panel" className="seller-order-direct-fulfillment" aria-labelledby="seller-direct-fulfillment-title" data-status={selectedOrder.fulfillment.status.toLowerCase().replaceAll('_', '-')}>
+            {fulfillmentError && <p className="seller-orders-error" role="alert">{fulfillmentError}</p>}
+            <header className="seller-order-direct-header">
+                <span className="seller-order-direct-header-icon" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m8 16 16-8 16 8v17L24 42 8 33z" /><path d="m8 16 16 8 16-8M24 24v18M17 12l16 8" /><path d="M20 31c2-3 5-3 7 0-2 2-5 2-7 0ZM24 31v4" /></svg></span>
+                <div><p>Direct fulfillment</p><h3 id="seller-direct-fulfillment-title">{selectedOrder.delivery_method === 'SELF_PICKUP' ? 'Seller pickup handover' : 'Seller delivery'}</h3></div>
+                <svg className="seller-order-direct-farm-art" aria-hidden="true" viewBox="0 0 180 72" fill="none"><path d="M0 56c38-24 75-28 116-12 23 9 44 10 64 1v27H0z" fill="#eaf1dd" /><path d="M3 63c44-21 82-23 125-6 18 7 34 8 52 3M5 69c43-17 83-18 126-4 17 5 31 5 47 1" stroke="#d3dfbd" strokeWidth="3" /><path d="m123 31 18-14 18 14v19h-36z" fill="#f4f7ed" stroke="#b9c99c" strokeWidth="2" /><path d="M137 50V37h9v13M121 31h40M128 37l10 9m0-9-10 9" stroke="#b9c99c" strokeWidth="2" /></svg>
+            </header>
+            <div className="seller-order-direct-status">
+                <svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><rect x="7" y="6" width="19" height="22" rx="3" /><path d="M12 6V4h9v2M12 16l3 3 6-7" /></svg>
+                <span>Fulfillment status</span>
+                <strong>{formatStatus(selectedOrder.fulfillment.status)}</strong>
+            </div>
+            {!paymentReady && <p className="seller-orders-error" role="status">Confirm receipt of the buyer’s QR payment before recording pickup or starting delivery.</p>}
+            {selectedOrder.seller_location_snapshot?.pickup_instructions && <p className="seller-order-direct-instructions">Pickup instructions: {selectedOrder.seller_location_snapshot.pickup_instructions}</p>}
+            {selectedOrder.fulfillment.seller_delivery_started_at && <p>Delivery started: {new Date(selectedOrder.fulfillment.seller_delivery_started_at).toLocaleString()}</p>}
+            {selectedOrder.fulfillment.handed_over_at && <p>Handover recorded: {new Date(selectedOrder.fulfillment.handed_over_at).toLocaleString()}{selectedOrder.fulfillment.recipient_name ? ` · Received by ${selectedOrder.fulfillment.recipient_name}` : ''}</p>}
+            {selectedOrder.fulfillment.status === 'LEGACY_RECORD_ONLY' && <p>This older order has no recorded direct-fulfillment evidence or buyer receipt confirmation.</p>}
+            {selectedOrder.fulfillment.proof_url && <PrivateFileViewer url={selectedOrder.fulfillment.proof_url} fileName={`farmgate-seller-delivery-${selectedOrder.order_reference}`} mimeType={selectedOrder.fulfillment.proof_mime_type} title="Seller delivery evidence" actionLabel="Show proof" showLabelOnMobile />}
+            {selectedOrder.fulfillment.proof_captured_at && <p>Photo time provided by seller: {new Date(selectedOrder.fulfillment.proof_captured_at).toLocaleString()}{selectedOrder.fulfillment.proof_recorded_at ? ` · Submitted ${new Date(selectedOrder.fulfillment.proof_recorded_at).toLocaleString()}` : ''}</p>}
+            {selectedOrder.fulfillment.delivery_notes && <p>Delivery note: {selectedOrder.fulfillment.delivery_notes}</p>}
+            {selectedOrder.fulfillment.seller_can_start_delivery && <div className="seller-order-decision-actions">
+                <button className="seller-order-direct-action" type="button" disabled={saving || !paymentReady} onClick={() => void startSellerDelivery()}><svg aria-hidden="true" viewBox="0 0 40 36" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m15 13 9-5 9 5v10l-9 5-9-5zM15 13l9 5 9-5m-9 5v10" /><path d="M3 29h10l4-4h7c2 0 2 3 0 3h-5m-9 0 3-3" /></svg><span>{saving ? 'Updating...' : 'Start seller delivery'}</span></button>
+            </div>}
+            {selectedOrder.fulfillment.seller_can_handover_pickup && <>
+                {selectedOrder.payment_method === 'COD' && <label className="seller-direct-payment-check"><input type="checkbox" checked={sellerPaymentReceived} onChange={(event) => setSellerPaymentReceived(event.target.checked)} /><span>I received <strong>{amount(selectedOrder.total_amount)}</strong> in cash from the buyer.</span></label>}
+                <div className="seller-order-decision-actions"><button className="seller-order-direct-action" type="button" disabled={saving || !paymentReady || selectedOrder.payment_method === 'COD' && !sellerPaymentReceived} onClick={() => void handOverPickup()}><svg aria-hidden="true" viewBox="0 0 40 36" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m15 11 9-5 9 5v11l-9 5-9-5zM15 11l9 5 9-5m-9 5v11" /><path d="M3 28h10l4-4h7c2 0 2 3 0 3h-5m-9 1 3-3" /><path d="m5 17 4-3 4 2" /></svg><span>{saving ? 'Recording...' : 'Record pickup handover'}</span></button></div>
+            </>}
+            {selectedOrder.fulfillment.seller_can_submit_delivery_proof && <form className="seller-order-direct-proof" noValidate onSubmit={(event) => void submitSellerDeliveryProof(event)}>
+                <h4>Confirm delivery and submit private evidence</h4>
+                <label>Photo of the livestock handover<input ref={sellerDeliveryPhotoInputRef} type="file" accept="image/jpeg,image/png,image/webp" disabled={saving || sellerDeliveryPhotoCompressing} onChange={(event) => { void chooseSellerDeliveryPhoto(event.target.files?.[0] ?? null); }} /></label>
+                {sellerDeliveryPhotoCompressing && <small role="status">Compressing delivery photo...</small>}
+                {sellerDeliveryPhoto && <><ImageUploadPreview file={sellerDeliveryPhoto} alt="Compressed delivery evidence preview" /><small>{sellerDeliveryPhoto.name} · {(sellerDeliveryPhoto.size / 1024 / 1024).toFixed(2)} MB compressed</small></>}
+                <label>Person who received the livestock<input type="text" value={sellerDeliveryRecipient} onChange={(event) => setSellerDeliveryRecipient(event.target.value)} minLength={2} maxLength={160} required /></label>
+                <label>Delivery note (optional)<textarea value={sellerDeliveryNotes} onChange={(event) => setSellerDeliveryNotes(event.target.value)} maxLength={500} rows={2} /></label>
+                <label className="seller-direct-payment-check"><input type="checkbox" checked={livestockHandedOver} onChange={(event) => setLivestockHandedOver(event.target.checked)} /><span>I physically handed the livestock to the buyer or their authorized recipient.</span></label>
+                {selectedOrder.payment_method === 'COD' && <label className="seller-direct-payment-check"><input type="checkbox" checked={sellerPaymentReceived} onChange={(event) => setSellerPaymentReceived(event.target.checked)} /><span>I received <strong>{amount(selectedOrder.total_amount)}</strong> in cash from the buyer.</span></label>}
+                <small>{IMAGE_UPLOAD_HINT} Photo time comes from the selected file; server submission time is recorded separately. The image is private to the buyer, seller, and administrators.</small>
+                <button className="seller-order-direct-action" type="submit" disabled={saving || !paymentReady || sellerDeliveryPhotoCompressing || !sellerDeliveryPhoto || !livestockHandedOver || (selectedOrder.payment_method === 'COD' && !sellerPaymentReceived)}><svg aria-hidden="true" viewBox="0 0 40 36" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m15 11 9-5 9 5v11l-9 5-9-5zM15 11l9 5 9-5m-9 5v11" /><path d="M3 28h10l4-4h7c2 0 2 3 0 3h-5m-9 1 3-3" /></svg><span>{saving ? 'Submitting evidence...' : 'Confirm delivery and submit evidence'}</span></button>
+            </form>}
+            {selectedOrder.fulfillment.status === 'AWAITING_BUYER_CONFIRMATION' && <p role="status">Handover is recorded. The order remains open until the buyer reviews and confirms receipt.</p>}
+            {selectedOrder.seller_cash_collection && <p>Cash collection {selectedOrder.seller_cash_collection.reference}: {amount(selectedOrder.seller_cash_collection.amount_cents / 100)} recorded by the seller. Farmgate settlement is marked “requires review”; no rider remittance or seller payout was created.</p>}
+        </section>
+    ) : null;
 
     return <section className="seller-orders" aria-labelledby="seller-orders-title">
         <header className="seller-orders-heading">
             <div><p className="eyebrow">Order management</p><h2 id="seller-orders-title">Orders</h2><p>Review incoming orders, make a decision, and track delivery. Reading a notification does not confirm an order.</p></div>
+            <button
+                className={`seller-orders-service-toggle${sellerDeliveryEnabled ? ' is-on' : ''}`}
+                type="button"
+                aria-label={sellerDeliveryButtonLabel}
+                aria-pressed={sellerDeliveryEnabled}
+                title={!sellerDeliveryHasLocation && !sellerDeliveryProfileLoading ? 'Save and confirm a pickup location before enabling seller delivery.' : sellerDeliveryButtonLabel}
+                disabled={sellerDeliveryProfileLoading || sellerDeliverySaving || !sellerDeliveryHasLocation}
+                onClick={() => void toggleSellerDeliveryService()}
+            >
+                <svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9h17v14H3zM20 14h5l4 4v5h-9z" /><circle cx="9" cy="24" r="2.5" /><circle cx="24" cy="24" r="2.5" /><path d="M7 9V6h9" /></svg>
+                <span className="seller-orders-service-toggle-label"><span>Seller's Delivery Service</span><strong>{sellerDeliveryProfileLoading ? 'Loading' : sellerDeliverySaving ? 'Saving' : sellerDeliveryEnabled ? 'On' : 'Off'}</strong></span>
+            </button>
         </header>
+        {sellerDeliveryError && <p className="seller-orders-error seller-orders-service-error" role="alert">{sellerDeliveryError}</p>}
+        {!sellerDeliveryProfileLoading && !sellerDeliveryError && !sellerDeliveryHasLocation && <p className="seller-orders-service-help" role="status">Seller delivery is off. Save and confirm a pickup location in your profile to make the service available at checkout.</p>}
         <div className="seller-order-summary" aria-label="Order summary">
             <article className="seller-order-summary-card"><span className="seller-order-summary-icon"><OrderSummaryIcon kind="orders" /></span><span className="seller-order-summary-copy"><small>Total orders</small><strong>{summaryUnavailable ? '—' : orders.length}</strong></span></article>
             <article className="seller-order-summary-card is-pending"><span className="seller-order-summary-icon"><OrderSummaryIcon kind="pending" /></span><span className="seller-order-summary-copy"><small>Pending confirmation</small><strong>{summaryUnavailable ? '—' : pendingCount}</strong></span></article>
@@ -447,9 +917,15 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
         <ExpandableFilters
             className="seller-orders-filters"
             toolbarContent={<label className="seller-orders-search">Search orders<input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Order reference, buyer, or livestock" /></label>}
-            activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(statusFilter)) + Number(dateRange !== 'all')}
-            onReset={() => { setSearch(''); setStatusFilter(''); setDateRange('all'); setDateFrom(''); setDateTo(''); setPage(1); }}
+            activeFilterCount={Number(Boolean(search.trim())) + Number(Boolean(statusFilter)) + Number(Boolean(actionFilter)) + Number(dateRange !== 'all')}
+            onReset={() => { setSearch(''); setStatusFilter(''); setActionFilter(''); setDateRange('all'); setDateFrom(''); setDateTo(''); setPage(1); }}
         >
+            <label>Order action<select value={actionFilter} onChange={(event) => { setActionFilter(event.target.value as typeof actionFilter); setStatusFilter(''); setPage(1); }}>
+                <option value="">All actions</option>
+                <option value="to-confirm">To confirm</option>
+                <option value="to-prepare">To prepare</option>
+                <option value="completed">Completed</option>
+            </select></label>
             <label>Filter by status<select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}><option value="">All statuses</option>{orderStatuses.map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}</select></label>
             <label>Sort orders<select value={sort} onChange={(event) => { setSort(event.target.value as OrderSort); setPage(1); }}>
                 <option value="newest">Date · Newest first</option>
@@ -468,7 +944,7 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
             : orders.length === 0 ? <div className="seller-orders-empty"><h3>No orders yet</h3><p>New buyer orders will appear here when they are placed.</p></div>
                 : filteredOrders.length === 0 ? <div className="seller-orders-empty"><h3>No matching orders</h3><p>Try a different search or status filter.</p></div>
                     : <><div className="seller-orders-table-wrap"><table className="seller-orders-table">
-                        <thead><tr><th scope="col">Order</th><th scope="col">Date</th><th scope="col">Buyer</th><th scope="col">Livestock</th><th scope="col">Total</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Details</span></th></tr></thead>
+                        <thead><tr><th scope="col">Order</th><th scope="col">Date</th><th scope="col">Buyer</th><th scope="col">Livestock</th><th scope="col">Total</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Order actions</span></th></tr></thead>
                         <tbody>{visibleOrders.map((order) => <tr key={order.id}>
                             <td><strong>{order.order_reference}</strong></td>
                             <td><span className="seller-order-cell-icon"><OrderDetailIcon kind="date" /><time dateTime={order.created_at}>{new Date(order.created_at).toLocaleDateString()}</time></span></td>
@@ -476,7 +952,10 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                             <td><span className="seller-order-cell-icon"><OrderDetailIcon kind="livestock" /><span>{order.items.map((item) => `${item.quantity} ${item.pricing_type === 'PER_KILO' ? 'kg' : 'head'} ${item.listing?.name ?? 'Removed listing'}`).join(', ')}</span></span></td>
                             <td>{amount(order.total_amount)}</td>
                             <td><span className={`seller-order-status status-${displayOrderStatus(order).toLowerCase().replaceAll(' ', '_')}`}>{displayOrderStatus(order)}</span></td>
-                            <td><ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => void openOrder(order.id)} /></td>
+                            <td><div className="seller-order-row-actions">
+                                <SellerDeliveryAction order={order} onOpen={(orderId) => { void openOrder(orderId, true); }} />
+                                <ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => void openOrder(order.id)} />
+                            </div></td>
                         </tr>)}</tbody>
                     </table></div>
                     <div className="seller-order-cards">{visibleOrders.map((order) => <article className="seller-order-card" key={`card-${order.id}`}>
@@ -487,17 +966,20 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                             <div><dt><OrderDetailIcon kind="livestock" />Livestock</dt><dd>{order.items.map((item) => `${item.quantity} ${item.pricing_type === 'PER_KILO' ? 'kg' : 'head'} ${item.listing?.name ?? 'Removed listing'}`).join(', ')}</dd></div>
                             <div><dt>Total</dt><dd>{amount(order.total_amount)}</dd></div>
                         </dl>
-                        <ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => void openOrder(order.id)} />
+                        <div className="seller-order-card-actions">
+                            <SellerDeliveryAction order={order} onOpen={(orderId) => { void openOrder(orderId, true); }} />
+                            <ViewDetailsAction contextLabel={`order ${order.order_reference}`} onClick={() => void openOrder(order.id)} />
+                        </div>
                     </article>)}</div>
                     <div className="seller-orders-pagination">
                         <span>Showing {(page - 1) * ordersPerPage + 1}–{Math.min(page * ordersPerPage, sortedOrders.length)} of {sortedOrders.length} orders</span>
                         {lastPage > 1 && <Pagination page={page} lastPage={lastPage} onChange={setPage} />}
                     </div></>}
-        {selectedOrder && <FarmgateDetailDialog
+        {selectedOrder && !sellerDeliveryModalOnly && <FarmgateDetailDialog
             eyebrow="Order details"
             title={selectedOrder.order_reference}
             description={<time dateTime={selectedOrder.created_at}>{new Date(selectedOrder.created_at).toLocaleString()}</time>}
-            onClose={() => setSelectedOrder(null)}
+            onClose={closeOrderModal}
             closeDisabled={saving}
             className="seller-order-modal"
             contentClassName="seller-order-content"
@@ -509,7 +991,27 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                         <section><h3>Payment</h3><p>{selectedOrder.payment_method?.replaceAll('_', ' ') ?? 'Not specified'} · {selectedOrder.payment_status?.replaceAll('_', ' ') ?? 'Status unavailable'}</p><p>Payment reference: {selectedOrder.payment_reference ?? 'Not available'}</p></section>
                         <section><h3>Order status</h3><p><span className={`seller-order-status status-${displayOrderStatus(selectedOrder).toLowerCase().replaceAll(' ', '_')}`}>{displayOrderStatus(selectedOrder)}</span></p></section>
                     </div>
+                    {['GCASH', 'QRPH'].includes(selectedOrder.payment_method ?? '') && <section className="seller-order-payment-review" aria-labelledby="seller-order-payment-review-title">
+                        <header><h3 id="seller-order-payment-review-title">QR payment review</h3><span>{selectedOrder.payment_status?.replaceAll('_', ' ') ?? 'Status unavailable'}</span></header>
+                        {selectedOrder.payment_proof ? <>
+                            <p>Submitted {new Date(selectedOrder.payment_proof.submitted_at).toLocaleString()}. Confirm the transfer in your wallet; a screenshot alone does not confirm receipt.</p>
+                            <PrivateFileViewer
+                                url={selectedOrder.payment_proof.image_url}
+                                fileName={`farmgate-payment-proof-${selectedOrder.order_reference}`}
+                                title={`Buyer payment proof for ${selectedOrder.order_reference}`}
+                                actionLabel="View buyer proof"
+                                showLabelOnMobile
+                            />
+                            {selectedOrder.payment_proof.rejection_reason && <p className="seller-order-payment-rejection">Previous rejection note: {selectedOrder.payment_proof.rejection_reason}</p>}
+                            {selectedOrder.payment_proof.status === 'PENDING' && selectedOrder.payment_status === 'PENDING' && <div className="seller-order-payment-actions">
+                                <button type="button" disabled={saving} onClick={() => void reviewPaymentProof('approve')}>{saving ? 'Saving...' : 'Confirm funds received'}</button>
+                                <button type="button" className="danger" disabled={saving} onClick={() => void reviewPaymentProof('reject')}>Reject proof</button>
+                            </div>}
+                            {selectedOrder.payment_proof.status === 'PENDING' && <p role="status">Order progress is blocked until you verify receipt or reject the proof.</p>}
+                        </> : <p>No buyer payment proof has been submitted. Do not mark the order paid based on a transfer promise or an old payment provider status.</p>}
+                    </section>}
                     <section className="seller-order-items"><h3>Livestock and amounts</h3><div className="seller-order-table-scroll"><table><thead><tr><th scope="col">Livestock listing</th><th scope="col">Quantity</th><th scope="col">Unit price</th><th scope="col">Amount</th></tr></thead><tbody>{selectedOrder.items.map((item) => <tr key={item.id}><td>{item.listing?.name ?? 'Removed listing'}</td><td>{item.quantity} {item.pricing_type === 'PER_KILO' ? 'kg' : 'head'}</td><td>{amount(item.unit_price)}</td><td>{amount(item.total_amount)}</td></tr>)}</tbody></table></div><p>Livestock: {amount(selectedOrder.subtotal_amount)} · Delivery: {amount(selectedOrder.delivery_fee)}{selectedOrder.delivery_distance_km !== null && selectedOrder.delivery_distance_km !== undefined ? ` · ${Number(selectedOrder.delivery_distance_km).toFixed(2)} km (${selectedOrder.delivery_distance_method === 'OSRM_BARANGAY_ESTIMATE' ? 'barangay-level road distance estimate' : 'OSRM road route'})` : ''}{Number(selectedOrder.platform_fee ?? 0) > 0 ? ` · Platform fee: ${amount(selectedOrder.platform_fee)}` : ''}{Number(selectedOrder.order_processing_fee ?? 0) > 0 ? ` · Order processing: ${amount(selectedOrder.order_processing_fee)}` : ''}{Number(selectedOrder.transaction_fee ?? 0) > 0 ? ` · Transaction fee: ${amount(selectedOrder.transaction_fee)}` : ''}{Number(selectedOrder.payment_processing_fee ?? 0) > 0 ? ` · Payment processing: ${amount(selectedOrder.payment_processing_fee)}` : ''}{Number(selectedOrder.buyer_service_fee ?? 0) > 0 ? ` · Buyer service: ${amount(selectedOrder.buyer_service_fee)}` : ''}{Number(selectedOrder.discount_amount ?? 0) > 0 ? ` · Discount: − ${amount(selectedOrder.discount_amount)}` : ''} · Total: <strong>{amount(selectedOrder.total_amount)}</strong></p></section>
+                    {selectedOrder.delivery_method !== 'SELLER_DELIVERY' && directFulfillmentSection}
                     <section className="seller-order-delivery"><h3>Rider assignment</h3>
                         {delivery?.delivery_reference && <p>Delivery reference: <strong>{delivery.delivery_reference}</strong></p>}
                         {selectedOrder.delivery_method !== 'STANDARD_DELIVERY' ? <p>No rider assignment is required for this delivery method.</p>
@@ -589,6 +1091,9 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                         sellerLongitude={selectedOrder.seller_location_snapshot?.longitude ?? delivery.pickup_longitude ?? selectedOrder.seller?.seller_profile?.longitude ?? null}
                         buyerLatitude={selectedOrder.shipping_address?.latitude ?? null}
                         buyerLongitude={selectedOrder.shipping_address?.longitude ?? null}
+                        sellerAddress={shopAddress}
+                        buyerAddress={orderAddress(selectedOrder)}
+                        deliveryMethod={selectedOrder.delivery_method}
                         onStatusChange={(status) => setSelectedOrder((current) => {
                             if (!current?.delivery || current.delivery.status === status) return current;
                             return { ...current, delivery: { ...current.delivery, status } };
@@ -621,6 +1126,19 @@ export function SellerOrdersPage({ onNavigationCountsChanged, initialOrderId, on
                     <section className="seller-order-history"><h3>Order history</h3>{selectedOrder.status_history?.length ? <ol>{selectedOrder.status_history.map((entry) => <li key={entry.id}><strong>{formatStatus(entry.to_status)}</strong><span>{entry.actor?.name ? ` · ${entry.actor.name}` : ''} · {new Date(entry.created_at).toLocaleString()}</span>{entry.reason && <p>{entry.reason}</p>}</li>)}</ol> : <p>No status history is recorded.</p>}</section>
                     {!!selectedOrder.activities?.length && <section className="seller-order-history"><h3>Case and review activity</h3><ol>{selectedOrder.activities.map((activity) => <li key={activity.id}><strong>{activity.activity_key.replaceAll('_', ' ')}</strong><span>{activity.actor?.name ? ` · ${activity.actor.name}` : ''} · {new Date(activity.created_at).toLocaleString()}</span><p>{activity.details}</p></li>)}</ol></section>}
                 </>}
+        </FarmgateDetailDialog>}
+        {selectedOrder && sellerDeliveryModalOnly && <FarmgateDetailDialog
+            eyebrow="Seller delivery"
+            title={selectedOrder.order_reference}
+            description={<time dateTime={selectedOrder.created_at}>{new Date(selectedOrder.created_at).toLocaleString()}</time>}
+            onClose={closeOrderModal}
+            closeDisabled={saving}
+            className="seller-delivery-modal"
+            contentClassName="seller-delivery-modal-content"
+        >
+            {detailsLoading ? <p role="status">Loading delivery details...</p>
+                : detailsError ? <p className="seller-orders-error" role="alert">{detailsError} <button type="button" onClick={() => void openOrder(selectedOrder.id, true)}>Try again</button></p>
+                    : directFulfillmentSection ?? <p role="status">Seller delivery details are unavailable for this order.</p>}
         </FarmgateDetailDialog>}
     </section>;
 }

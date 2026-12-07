@@ -20,6 +20,9 @@ class SecurityHardeningTest extends TestCase
             ->assertHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
 
         $this->assertStringContainsString('frame-src \'self\' blob:', (string) $response->headers->get('Content-Security-Policy'));
+        $this->assertStringContainsString("object-src 'none';", (string) $response->headers->get('Content-Security-Policy'));
+        $this->assertStringContainsString('https://*.tile.openstreetmap.org', (string) $response->headers->get('Content-Security-Policy'));
+        $this->assertStringContainsString('https://router.project-osrm.org', (string) $response->headers->get('Content-Security-Policy'));
     }
 
     public function test_auth_routes_are_rate_limited(): void

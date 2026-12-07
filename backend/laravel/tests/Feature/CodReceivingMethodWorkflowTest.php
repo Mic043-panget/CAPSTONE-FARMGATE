@@ -20,11 +20,6 @@ class CodReceivingMethodWorkflowTest extends TestCase
     {
         parent::setUp();
         Storage::fake('delivery_proofs');
-        config([
-            'services.paymongo.secret_key' => null,
-            'services.paymongo.webhook_secret' => null,
-            'payments.paymongo.configuration_verified' => false,
-        ]);
     }
 
     public function test_receiving_method_stays_inactive_and_masked_until_a_different_admin_verifies_it(): void
@@ -81,7 +76,7 @@ class CodReceivingMethodWorkflowTest extends TestCase
             ->assertForbidden();
     }
 
-    public function test_online_banking_qr_is_a_receive_only_method_without_paymongo_configuration(): void
+    public function test_online_banking_qr_is_a_receive_only_method_without_provider_configuration(): void
     {
         $admin = User::factory()->create(['role' => Role::ADMIN]);
         $verifyingAdmin = User::factory()->create(['role' => Role::ADMIN]);
@@ -125,58 +120,48 @@ class CodReceivingMethodWorkflowTest extends TestCase
             ->assertJsonPath('methods.0.method_type', 'BANK_QR')
             ->json('methods.0.qr_url');
         $this->get($qrUrl)->assertOk()->assertHeader('Cache-Control', 'no-store, private');
-        $summary = $this->actingAs($admin)->getJson('/api/admin/cod/summary')->assertOk()
+        $this->actingAs($admin)->getJson('/api/admin/cod/summary')->assertOk()
             ->assertJsonPath('receiving_methods.active_qr', 1)
-            ->assertJsonPath('payment_providers.paymongo.seller_payouts_enabled', false);
-        $this->assertStringNotContainsString('sk_test_server-only-example', $summary->getContent());
-        $this->assertStringNotContainsString('whsk_server-only-example', $summary->getContent());
+            ->assertJsonMissingPath('payment_providers');
     }
 
-    public function test_paymongo_receiving_qr_can_be_configured_and_requires_provider_readiness(): void
+    public function test_unsupported_historical_receiving_method_is_preserved_but_cannot_be_reactivated(): void
     {
         $admin = User::factory()->create(['role' => Role::ADMIN]);
-        $verifyingAdmin = User::factory()->create(['role' => Role::ADMIN]);
         $rider = User::factory()->create(['role' => Role::RIDER]);
         RiderProfile::create(['user_id' => $rider->id, 'availability' => 'OFFLINE', 'is_verified' => true]);
-        $fields = [
+        $method = CodReceivingMethod::query()->create([
             'method_type' => 'PAYMONGO_QR',
-            'label' => 'Farmgate PayMongo receiving QR',
-            'instructions' => 'Use this QR to receive the COD remittance.',
-            'account_holder' => 'Farmgate Operations Inc',
-            'bank_name' => 'PayMongo',
+            'label' => 'Historical online receiving QR',
+            'instructions' => 'Retained for record history only.',
+            'account_holder' => 'Farmgate Operations',
+            'bank_name' => 'Historical',
             'account_number' => 'merchant-12345',
-        ];
-
-        $this->actingAs($admin)
-            ->post('/api/admin/cod/receiving-methods', [...$fields, 'qr' => UploadedFile::fake()->image('farmgate-paymongo-qr.png')])
-            ->assertCreated()
-            ->assertJsonPath('method.status', 'PENDING_VERIFICATION');
-        $method = CodReceivingMethod::query()->firstOrFail();
-
-        $this->actingAs($verifyingAdmin)
-            ->postJson('/api/admin/cod/receiving-methods/'.$method->id.'/verify', [
-                'reason' => 'Verified this QR receives funds for Farmgate.',
-                'receiving_only_confirmed' => true,
-            ])
-            ->assertStatus(503);
-        $this->actingAs($rider)->getJson('/api/riders/cod/receiving-methods')->assertOk()->assertJsonCount(0, 'methods');
-
-        config([
-            'services.paymongo.secret_key' => 'sk_test_server-only-example',
-            'services.paymongo.webhook_secret' => 'whsk_server-only-example',
-            'payments.paymongo.configuration_verified' => true,
+            'status' => 'ACTIVE',
+            'configured_by' => $admin->id,
+            'qr_path' => null,
         ]);
-        $this->actingAs($verifyingAdmin)
-            ->postJson('/api/admin/cod/receiving-methods/'.$method->id.'/verify', [
-                'reason' => 'Verified this QR receives funds for Farmgate.',
-                'receiving_only_confirmed' => true,
-            ])
-            ->assertOk()
-            ->assertJsonPath('method.status', 'ACTIVE');
-
-        $this->actingAs($rider)->getJson('/api/riders/cod/receiving-methods')
-            ->assertOk()
-            ->assertJsonPath('methods.0.method_type', 'PAYMONGO_QR');
+        $this->actingAs($admin)->post('/api/admin/cod/receiving-methods', [
+            'method_type' => 'PAYMONGO_QR',
+            'label' => 'New historical provider QR',
+            'instructions' => 'Unsupported method.',
+            'account_holder' => 'Farmgate Operations',
+            'bank_name' => 'Historical',
+            'account_number' => 'merchant-12345',
+            'qr' => UploadedFile::fake()->image('unsupported.png'),
+        ])->assertUnprocessable();
+        $this->actingAs($admin)->getJson('/api/admin/cod/receiving-methods')->assertOk()
+            ->assertJsonFragment(['id' => $method->id, 'method_type' => 'PAYMONGO_QR']);
+        $this->actingAs($admin)->postJson('/api/admin/cod/receiving-methods/'.$method->id.'/verify', [
+            'reason' => 'This method cannot be verified for use anymore.',
+            'receiving_only_confirmed' => true,
+        ])->assertStatus(409);
+        $this->actingAs($admin)->postJson('/api/admin/cod/receiving-methods/'.$method->id.'/enable', [
+            'reason' => 'This method cannot be enabled again.',
+        ])->assertStatus(409);
+        $this->actingAs($rider)->getJson('/api/riders/cod/receiving-methods')->assertOk()->assertJsonCount(0, 'methods');
+        $this->actingAs($rider)->get(route('cod-receiving-methods.qr', $method))->assertNotFound();
+        $this->assertDatabaseHas('cod_receiving_methods', ['id' => $method->id, 'status' => 'ACTIVE']);
     }
 
     public function test_receiving_method_edits_and_reactivation_require_a_new_admin_verification(): void

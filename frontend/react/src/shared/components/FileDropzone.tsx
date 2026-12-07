@@ -8,6 +8,7 @@ type FileDropzoneProps = {
     required?: boolean;
     disabled?: boolean;
     buttonLabel?: string;
+    icon?: React.ReactNode;
     helperText?: React.ReactNode;
     className?: string;
     invalid?: boolean;
@@ -23,6 +24,7 @@ export function FileDropzone({
     required = false,
     disabled = false,
     buttonLabel,
+    icon,
     helperText,
     className = '',
     invalid,
@@ -70,6 +72,7 @@ export function FileDropzone({
         }}
     >
         <span className="file-dropzone-label">{label}</span>
+        {icon && <div className="file-dropzone-icon" aria-hidden="true">{icon}</div>}
         <div className="file-dropzone-actions">
             <button type="button" disabled={disabled} onClick={() => inputRef.current?.click()}>
                 {buttonLabel ?? (multiple ? 'Choose files' : 'Choose file')}

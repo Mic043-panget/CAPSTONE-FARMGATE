@@ -3,10 +3,11 @@ import api, { initializeCsrf } from '../../lib/api';
 import { showSuccess } from '../../lib/alerts';
 import type { User } from '../../shared/types';
 import { email as validateEmail } from '../../shared/validation';
-import { RiderDashboard } from './RiderDashboard';
 import { IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
 import { PrivateFileViewer } from '../shared/PrivateFileViewer';
+
+const RiderDashboard = React.lazy(() => import('./RiderDashboard').then((module) => ({ default: module.RiderDashboard })));
 
 type Policy = {
     minimum_password_length: number;
@@ -71,6 +72,7 @@ type Fields = {
 type Uploads = { driver_license: File | null; vehicle_registration: File | null; vehicle_photos: File[] };
 type FieldKey = keyof Fields | keyof Uploads;
 type ValidationStep = 'account' | 'vehicle';
+type RiderAccountSwitch = React.ComponentProps<typeof RiderDashboard>['onSwitchAccount'];
 
 const initialFields: Fields = {
     name: '', date_of_birth: '', residential_address: '', email: '', phone_number: '',
@@ -238,10 +240,11 @@ function RiderOnboardingProgress({ step }: { step: number }) {
     </nav>;
 }
 
-export function RiderRegistrationPage({ initialUser, onError, onLogout }: {
+export function RiderRegistrationPage({ initialUser, onError, onLogout, onSwitchAccount }: {
     initialUser?: User;
     onError?: (message: string) => void;
     onLogout?: () => void;
+    onSwitchAccount: RiderAccountSwitch;
 }) {
     const [user, setUser] = React.useState<User | null>(initialUser ?? null);
     const [policy, setPolicy] = React.useState<Policy | null>(null);
@@ -647,7 +650,11 @@ export function RiderRegistrationPage({ initialUser, onError, onLogout }: {
     const reviewedApplication = reviewApplicationSnapshot ?? application;
 
     if (user?.role === 'RIDER' && application?.status === 'APPROVED') {
-        return <RiderDashboard user={user} onUserUpdated={setUser} onError={onError ?? (() => undefined)} onLogout={onLogout ?? (() => undefined)} />;
+        return (
+            <React.Suspense fallback={<main className="rider-registration-shell" aria-busy="true"><p role="status">Loading your rider workspace...</p></main>}>
+                <RiderDashboard user={user} onUserUpdated={setUser} onError={onError ?? (() => undefined)} onLogout={onLogout ?? (() => undefined)} onSwitchAccount={onSwitchAccount} />
+            </React.Suspense>
+        );
     }
 
     return <main className="rider-registration-shell">

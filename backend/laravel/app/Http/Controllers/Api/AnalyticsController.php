@@ -18,6 +18,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class AnalyticsController extends Controller
@@ -35,17 +36,29 @@ class AnalyticsController extends Controller
             'status' => ['nullable', Rule::in(array_map(fn (OrderStatus $status): string => $status->value, OrderStatus::cases()))],
             'sort' => ['nullable', Rule::in(['revenue_desc', 'revenue_asc', 'quantity_desc', 'quantity_asc', 'name_asc', 'name_desc', 'listed_newest', 'listed_oldest'])],
         ]);
-        $from = CarbonImmutable::parse($data['from'])->startOfDay();
-        $to = CarbonImmutable::parse($data['to'])->endOfDay();
-        abort_if($from->diffInDays($to) > 366, 422, 'Choose a date range of one year or less.');
+        $reportingTimezone = $user->role === Role::SELLER ? 'Asia/Manila' : 'UTC';
+        $fromDate = CarbonImmutable::createFromFormat('!Y-m-d', $data['from'], $reportingTimezone);
+        $toDate = CarbonImmutable::createFromFormat('!Y-m-d', $data['to'], $reportingTimezone);
+        $rangeDays = (int) $fromDate->diffInDays($toDate) + 1;
+        abort_if($rangeDays > 366, 422, 'Choose a date range of one year or less.');
+        $from = $fromDate->startOfDay()->utc();
+        $to = $toDate->endOfDay()->utc();
 
         $sellerId = $user->role === Role::SELLER ? $user->id : ($data['seller_id'] ?? null);
+        $dailyOrderDate = $user->role === Role::SELLER
+            ? match (DB::connection()->getDriverName()) {
+                'mysql' => 'DATE(DATE_ADD(orders.created_at, INTERVAL 8 HOUR))',
+                'sqlite' => "DATE(orders.created_at, '+8 hours')",
+                'pgsql' => "DATE(orders.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Manila')",
+                default => 'DATE(orders.created_at)',
+            }
+            : 'DATE(orders.created_at)';
         $orders = $this->orderQuery($sellerId, $from, $to, $data);
         $completed = (clone $orders)->where('status', OrderStatus::COMPLETED->value);
         $completedIds = (clone $completed)->select('id');
         $dailyOrders = (clone $orders)
-            ->selectRaw('DATE(created_at) as day, COUNT(*) as orders, SUM(total_amount) as total')
-            ->groupByRaw('DATE(created_at)')
+            ->selectRaw("$dailyOrderDate as day, COUNT(*) as orders, SUM(total_amount) as total")
+            ->groupByRaw($dailyOrderDate)
             ->orderBy('day')
             ->get()
             ->keyBy('day');
@@ -56,8 +69,8 @@ class AnalyticsController extends Controller
             ->when($data['category_id'] ?? null, fn ($query, $categoryId) => $query->where('livestock_listings.category_id', $categoryId))
             ->when($data['listing_id'] ?? null, fn ($query, $listingId) => $query->where('livestock_listings.id', $listingId));
         $dailySales = (clone $itemQuery)
-            ->selectRaw('DATE(orders.created_at) as day, SUM(order_items.total_amount) as revenue, SUM(order_items.quantity) as units')
-            ->groupByRaw('DATE(orders.created_at)')
+            ->selectRaw("$dailyOrderDate as day, SUM(order_items.total_amount) as revenue, SUM(order_items.quantity) as units")
+            ->groupByRaw($dailyOrderDate)
             ->get()
             ->keyBy('day');
         $productRows = (clone $itemQuery)
@@ -96,7 +109,7 @@ class AnalyticsController extends Controller
             $sortOptions,
             in_array($sort, ['revenue_desc', 'quantity_desc', 'name_desc', 'listed_newest'], true),
         )->values();
-        $priorFrom = $from->subDays($from->diffInDays($to) + 1);
+        $priorFrom = $fromDate->subDays($rangeDays)->startOfDay()->utc();
         $priorTo = $from->subSecond();
         $priorCompleted = $this->orderQuery($sellerId, $priorFrom, $priorTo, $data)->where('status', OrderStatus::COMPLETED->value);
         $priorItems = OrderItem::query()
@@ -212,7 +225,7 @@ class AnalyticsController extends Controller
 
         $series = [];
         $growthSeries = [];
-        for ($date = $from->startOfDay(); $date->lte($to); $date = $date->addDay()) {
+        for ($date = $fromDate; $date->lte($toDate); $date = $date->addDay()) {
             $key = $date->toDateString();
             $dayUsers = $newUsersByDay->get($key, collect())->keyBy('role');
             $series[] = [
@@ -231,7 +244,7 @@ class AnalyticsController extends Controller
         }
 
         return response()->json([
-            'range' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
+            'range' => ['from' => $fromDate->toDateString(), 'to' => $toDate->toDateString()],
             'summary' => [
                 'gross_sales' => round((float) (clone $itemQuery)->sum('order_items.total_amount'), 2),
                 'orders' => (clone $orders)->count(),
@@ -332,7 +345,7 @@ class AnalyticsController extends Controller
             ],
             'unavailable' => [
                 'inventory_changes' => 'The project does not keep stock movement history.',
-                'refunds' => 'PayMongo refund status and approved COD reimbursement records are stored; COD payout is performed outside Farmgate.',
+                'refunds' => 'Refund approvals and manually recorded external refunds are stored; Farmgate does not initiate transfers.',
                 'promotions' => 'Promotion codes and redemption records are not stored.',
                 'regions' => 'Orders do not have a structured region field.',
                 'user_reports' => 'There is no separate user report record type; disputes are represented as complaints.',

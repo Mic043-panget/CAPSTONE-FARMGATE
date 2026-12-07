@@ -18,6 +18,7 @@ type ShopProfile = {
     business_name: string | null;
     shop_image_url: string | null;
     verification_status: 'NOT_SUBMITTED' | 'PENDING' | 'VERIFIED' | 'REJECTED';
+    requires_verification_for_publication?: boolean;
 };
 type PayoutDestination = {
     destination_type: 'BANK' | 'GCASH';
@@ -91,10 +92,33 @@ function payoutStatus(destination: PayoutDestination): AccountSetupStatus {
     return 'In progress';
 }
 
-export function SellerSetupGuide({ user, refreshKey, progressVisible, onCloseProgress, onOpenSection }: {
+function isSetupComplete(user: User, data: SetupData): boolean {
+    const profileComplete = Boolean(
+        user.name.trim()
+        && user.username?.trim()
+        && user.email.trim()
+        && data.profile.business_name?.trim()
+        && data.profile.phone?.trim()
+        && data.profile.address?.trim(),
+    );
+    const shopComplete = Boolean(data.shop.shop_name?.trim() && data.shop.shop_image_url && data.shop.business_name?.trim());
+    const identityComplete = !data.shop.requires_verification_for_publication || data.shop.verification_status === 'VERIFIED';
+
+    return profileComplete
+        && shopComplete
+        && identityComplete
+        && Boolean(user.phone_number && user.phone_verified_at)
+        && payoutStatus(data.payoutDestination) === 'Complete'
+        && hasValidSavedPickupLocation(data.profile)
+        && Boolean(data.preferencesReviewedAt)
+        && Boolean(user.password_setup_complete);
+}
+
+export function SellerSetupGuide({ user, refreshKey, progressVisible, onInitialSetupCompletion, onCloseProgress, onOpenSection }: {
     user: User;
     refreshKey: number;
     progressVisible: boolean;
+    onInitialSetupCompletion: (complete: boolean) => void;
     onCloseProgress: () => void;
     onOpenSection: (section: SettingsSection, focusTarget?: boolean) => void;
 }) {
@@ -103,6 +127,7 @@ export function SellerSetupGuide({ user, refreshKey, progressVisible, onClosePro
     const [error, setError] = React.useState('');
     const [reviewBusy, setReviewBusy] = React.useState(false);
     const [tourOpen, setTourOpen] = React.useState(false);
+    const initialCompletionReported = React.useRef(false);
 
     const refresh = React.useCallback(async () => {
         setLoading(true);
@@ -114,19 +139,24 @@ export function SellerSetupGuide({ user, refreshKey, progressVisible, onClosePro
                 api.get<{ destination: PayoutDestination }>('/api/seller/payout-destination'),
                 api.get<{ preferences_reviewed_at: string | null }>('/api/profile/settings'),
             ]);
-            setData({
+            const nextData = {
                 profile: profileResponse.data.profile,
                 shop: shopResponse.data.profile,
                 payoutDestination: payoutResponse.data.destination,
                 preferencesReviewedAt: settingsResponse.data.preferences_reviewed_at,
-            });
+            };
+            setData(nextData);
+            if (!initialCompletionReported.current) {
+                initialCompletionReported.current = true;
+                onInitialSetupCompletion(isSetupComplete(user, nextData));
+            }
         } catch (requestError: unknown) {
             setData(null);
             setError(requestErrorMessage(requestError));
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [onInitialSetupCompletion, user]);
 
     React.useEffect(() => { void refresh(); }, [refresh, refreshKey, user]);
 
@@ -174,7 +204,7 @@ export function SellerSetupGuide({ user, refreshKey, progressVisible, onClosePro
     const shopComplete = Boolean(data.shop.shop_name?.trim() && data.shop.shop_image_url && data.shop.business_name?.trim());
     const shopStarted = Boolean(data.shop.shop_name || data.shop.shop_image_url || data.shop.business_name);
     const identityStatus = data.shop.verification_status;
-    const identityStepStatus: AccountSetupStatus = identityStatus === 'VERIFIED'
+    const identityStepStatus: AccountSetupStatus = !data.shop.requires_verification_for_publication || identityStatus === 'VERIFIED'
         ? 'Complete'
         : identityStatus === 'PENDING'
             ? 'Waiting for review'
@@ -292,7 +322,6 @@ export function SellerSetupGuide({ user, refreshKey, progressVisible, onClosePro
             ],
         },
     ];
-
     return <>
         <AccountSetupProgress
             id="seller-setup-progress"

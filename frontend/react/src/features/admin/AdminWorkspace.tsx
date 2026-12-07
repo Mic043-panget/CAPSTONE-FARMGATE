@@ -15,15 +15,19 @@ import { UserAccountActions } from './UserAccountActions';
 import { AdminPromotionsPage } from './AdminPromotionsPage';
 import { AdminDeliveryDetails } from './AdminDeliveryDetails';
 import { AdminPaymentsPage } from './AdminPaymentsPage';
+import { AdminSellerCenter } from './AdminSellerCenter';
 import api from '../../lib/api';
 import { WorkspaceAccountControl, WorkspaceMobileHeader, WorkspaceNotificationsButton, useWorkspaceMobileMenu } from '../shared/WorkspaceMobileHeader';
 import { WorkspaceBannerArtwork } from '../shared/WorkspaceBannerArtwork';
 import { RoleMobileBottomNavigation } from '../shared/RoleMobileBottomNavigation';
 import { FarmgateBrand } from '../shared/FarmgateBrand';
 import { WorkspaceSidebarIcon } from '../shared/WorkspaceSidebarIcon';
+import { FarmgateHelpLegal, FarmgateLegalInformation, type FarmgateLegalPage } from '../shared/FarmgateLegalInformation';
+import { FeatureGuidesSettings, FeatureIntroductionButton, FeatureIntroductionHost } from '../../shared/components/FeatureIntroduction';
+import type { FeatureIntroductionKey } from '../../shared/featureIntroductions';
 
-type Page = 'dashboard' | 'users' | 'listings' | 'orders' | 'transactions' | 'payments' | 'deliveries' | 'categories' | 'complaints' | 'reviews' | 'rider' | 'promotions' | 'notifications' | 'reports' | 'chats' | 'security' | 'settings';
-type AdminWorkspaceProps = { onError: (message: string) => void; onLogout: () => void; userName: string; profilePhotoUrl?: string | null };
+type Page = 'dashboard' | 'users' | 'listings' | 'orders' | 'transactions' | 'payments' | 'deliveries' | 'categories' | 'complaints' | 'reviews' | 'rider' | 'promotions' | 'seller-center' | 'notifications' | 'reports' | 'chats' | 'security' | 'settings';
+type AdminWorkspaceProps = { userId: number; onError: (message: string) => void; onLogout: () => void; userName: string; profilePhotoUrl?: string | null; legalPage: FarmgateLegalPage | null };
 
 const primaryNavigation: { id: Page; label: string; icon: string }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: '◈' },
@@ -38,6 +42,7 @@ const primaryNavigation: { id: Page; label: string; icon: string }[] = [
     { id: 'reviews', label: 'Review moderation', icon: '★' },
     { id: 'rider', label: 'Rider', icon: '♧' },
     { id: 'promotions', label: 'Promotions', icon: '％' },
+    { id: 'seller-center', label: 'Seller Center', icon: '✦' },
     { id: 'notifications', label: 'Notifications', icon: '✉' },
     { id: 'reports', label: 'Reports', icon: '▥' },
     { id: 'chats', label: 'Chats', icon: '✦' },
@@ -198,7 +203,7 @@ const deliverySortOptions = [
     { label: 'Status (Z–A)', value: 'status_desc' },
 ];
 
-export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }: AdminWorkspaceProps) {
+export function AdminWorkspace({ userId, onError, onLogout, userName, profilePhotoUrl, legalPage }: AdminWorkspaceProps) {
     const [page, setPage] = React.useState<Page>(() => window.location.hash === '#notifications' ? 'notifications' : 'dashboard');
     const [settingsInitialCategory, setSettingsInitialCategory] = React.useState('account');
     const [reportContext, setReportContext] = React.useState<ChatReportContext | null>(null);
@@ -385,6 +390,7 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
             case 'reviews': return <ReviewQueue onError={onError} initialReviewId={notificationReviewId ?? undefined} onInitialReviewHandled={() => setNotificationReviewId(null)} />;
             case 'rider': return <AdminRiderPage onError={onError} initialApplicationId={notificationApplicationId ?? undefined} onInitialApplicationHandled={() => setNotificationApplicationId(null)} initialVehicleChangeId={notificationVehicleChangeId ?? undefined} onInitialVehicleChangeHandled={() => setNotificationVehicleChangeId(null)} />;
             case 'promotions': return <AdminPromotionsPage onError={onError} />;
+            case 'seller-center': return <AdminSellerCenter onError={onError} />;
             case 'notifications': return <NotificationsPage role="ADMIN"
                 onOpenOrder={(orderId) => { void openOrderNotification(orderId); }}
                 onOpenConversation={(conversationId) => { setNotificationConversationId(conversationId); navigate('chats'); }}
@@ -405,6 +411,26 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
     }
 
     const navigationItems = primaryNavigation.filter((item) => !['orders', 'deliveries', 'categories'].includes(item.id));
+    const activeFeatureKey: FeatureIntroductionKey | null = legalPage ? null : ({
+        dashboard: 'admin.dashboard',
+        users: 'admin.users',
+        listings: 'admin.listings',
+        orders: 'admin.orders',
+        transactions: 'admin.transactions',
+        payments: 'admin.payments',
+        deliveries: 'admin.deliveries',
+        categories: 'admin.categories',
+        complaints: 'admin.complaints',
+        reviews: 'admin.reviews',
+        rider: 'admin.riders',
+        promotions: 'admin.promotions',
+        'seller-center': 'admin.seller-center',
+        notifications: 'admin.notifications',
+        reports: 'admin.reports',
+        chats: 'admin.chats',
+        security: 'admin.security',
+        settings: 'admin.settings',
+    } satisfies Record<Page, FeatureIntroductionKey>)[page];
 
     return <main className="admin-shell">
         <aside className={`admin-sidebar role-sidebar admin-workspace-sidebar farmgate-admin-sidebar${mobileNavOpen ? ' mobile-open' : ''}`} onKeyDown={(event) => {
@@ -439,8 +465,8 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
             <header className={`admin-header workspace-banner-header${page === 'dashboard' ? ' admin-dashboard-page-header' : ''}${page === 'users' ? ' admin-users-page-header' : ''}${page === 'listings' ? ' admin-listings-page-header' : ''}`}>
                 <div>
                     <p className="eyebrow">FARMGATE control room</p>
-                    <h1>{page === 'dashboard' && <svg className="admin-dashboard-heading-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 19V12m5 7V5m5 14v-9m5 9V8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}{primaryNavigation.find((item) => item.id === page)?.label ?? page}</h1>
-                    <p>{page === 'users'
+                    <h1>{legalPage ? 'Help & Legal' : page === 'dashboard' && <svg className="admin-dashboard-heading-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 19V12m5 7V5m5 14v-9m5 9V8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}{legalPage ? '' : primaryNavigation.find((item) => item.id === page)?.label ?? page}<FeatureIntroductionButton featureKey={activeFeatureKey} role="ADMIN" /></h1>
+                    <p>{legalPage ? 'Farmgate contact and legal information.' : page === 'users'
                         ? 'Manage and oversee user accounts across the platform.'
                         : page === 'listings'
                             ? 'Manage marketplace listings with scoped access and clear operational history.'
@@ -452,7 +478,9 @@ export function AdminWorkspace({ onError, onLogout, userName, profilePhotoUrl }:
                     <WorkspaceAccountControl role="admin" userName={userName} profilePhotoUrl={profilePhotoUrl} onOpenAccount={() => { setSettingsInitialCategory('account'); navigate('settings'); }} />
                 </div>
             </header>
-            {renderPage()}
+            <FeatureIntroductionHost userId={userId} role="ADMIN" activeFeatureKey={activeFeatureKey} suppressAutomatic={legalPage !== null} />
+            {legalPage ? <FarmgateLegalInformation page={legalPage} /> : <>{renderPage()}{page === 'settings' && <FarmgateHelpLegal />}</>}
+            {!legalPage && page === 'settings' && <FeatureGuidesSettings role="ADMIN" />}
             <RoleMobileBottomNavigation items={adminMobileDestinations} activeId={page} navigationLabel="Key admin destinations" onNavigate={navigate} />
         </section>
     </main>;

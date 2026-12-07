@@ -8,8 +8,9 @@ This document records the lifecycle implemented by the Laravel API and React cli
 
 1. A buyer uses `POST /api/checkout` (or `POST /api/checkout/quote` for a non-binding quote). The API derives the buyer from the authenticated session; the request cannot select a buyer or seller.
 2. The API resolves cart items from that buyer's cart, or loads the selected listing. Inside a database transaction it re-queries and locks each listing, checks `ACTIVE` status and current quantity, recalculates the effective unit price and fees server-side, reserves quantity, and creates the order, order-item price/quantity/pricing-type snapshots, initial order-history row, and (for standard delivery) the one-to-one delivery row.
-3. New orders start at `PENDING_CONFIRMATION`. COD payment is recorded `UNPAID`. Online checkout creates the order first, then requests a PayMongo checkout session and stores the session ID and `PENDING` payment status. Failed online session creation cancels the still-pending order and restores reserved quantity. The signed PayMongo webhook changes a pending payment to `PAID`, or marks a failed/expired pending payment `FAILED` and cancels/restores stock. Webhook processing is guarded against repeat payment events by checking the current payment state.
-4. Cart items are cleared after successful checkout. A multi-seller cart produces one order per seller; the API returns `order` (the first order) and `orders` (all created orders), with a shared PayMongo session for online payment.
+3. New orders start at `PENDING_CONFIRMATION`. COD payment is recorded `UNPAID`. A seller's GCash or QR Ph option is available only after that seller uploads a QR and explicitly enables the method. QR orders snapshot the seller's private QR path and start with payment `PENDING`; Farmgate does not create a provider session or receive the wallet transfer.
+4. Cart items are cleared after successful checkout. A multi-seller cart produces one order per seller; the API returns `order` (the first order) and `orders` (all created orders). Every seller's selected payment method must be enabled and configured.
+5. For a QR order, the buyer uploads transfer proof to the order. The proof is private and seller-scoped. The seller must independently confirm the funds in their wallet before approving the proof; approval marks the order `PAID`. Rejection leaves it unpaid and allows corrected proof. Opening an order does not mark it paid, and pending or rejected proof does not unlock fulfillment.
 
 Checkout stores price and fee snapshots, so later listing-price changes do not rewrite order history. Per-kilo and per-head lines use the selected quantity and locked unit price. Listing row locks prevent concurrent checkouts from reserving more quantity than is available.
 
@@ -29,13 +30,13 @@ Checkout stores price and fee snapshots, so later listing-price changes do not r
 | `READY_FOR_PICKUP` | Buyer | `CANCELLED` |
 | `FULFILLING` | Seller | `COMPLETED` |
 
-The order API validates enum values, ownership, the transition table, current state under a row lock, and the online-payment gate. A reason is required when the seller rejects an order. Seller cancellation also follows the existing settings and cancellation-window checks. Cancellation/rejection restores reserved listing quantity and revokes any open rider offers.
+The order API validates enum values, ownership, the transition table, current state under a row lock, and the payment gate. A non-COD order cannot proceed until its seller confirms payment. A reason is required when the seller rejects an order. Seller cancellation also follows the existing settings and cancellation-window checks. Cancellation/rejection restores reserved listing quantity and revokes any open rider offers.
 
 For `STANDARD_DELIVERY`, `COMPLETED` is now rejected unless the associated delivery is `DELIVERED`. Delivery completion does not automatically change the order status: the seller must separately complete the `FULFILLING` order. Non-standard delivery modes do not require a delivery verification row.
 
 ### Rider assignment and delivery statuses
 
-Rider assignment begins when the seller moves a standard-delivery order to `READY_FOR_PICKUP` (or when a still-unassigned ready/fulfilling order is explicitly retried). Merely confirming or preparing an order does not offer it to riders.
+Rider assignment begins when the seller moves a standard-delivery order to `READY_FOR_PICKUP` (or when a still-unassigned ready/fulfilling order is explicitly retried). Merely confirming or preparing an order does not offer it to riders. QR-paid orders remain blocked until the seller approves payment proof; COD orders use the existing COD flow.
 
 Eligible riders have a verified profile, `AVAILABLE` status, coordinates updated within the existing 30-minute eligibility window, no active delivery, and are within the configured offer radius. Candidate results are ranked by proximity. The first eligible rider receives an eight-hour offer. After the first offer expires or is declined, remaining eligible riders are offered the request without an expiry. Riders who already had an offer for that delivery are excluded from subsequent offers.
 
@@ -58,7 +59,7 @@ Rider offers disclose approximate pins and area labels only. Exact buyer address
 
 ### Notifications, dashboards, and reports
 
-- The buyer and seller receive order-status notifications when an allowed order transition succeeds, subject to the existing global and account order-notification settings. Sellers are notified of a COD order at checkout; paid online orders notify after webhook payment confirmation. Rider offer, accepted-assignment, no-rider, and QR progress notifications use the existing notification settings/preferences.
+- The buyer and seller receive order-status notifications when an allowed order transition succeeds, subject to the existing global and account order-notification settings. Sellers are notified of a COD order at checkout; the buyer and seller are notified when a seller confirms a QR payment. Rider offer, accepted-assignment, no-rider, and QR progress notifications use the existing notification settings/preferences.
 - Rider dashboard and offers are rider-role screens; seller order management is seller-role and supports assignment retry and pickup QR display; buyer order details display their delivery QR and tracking. Admin overview screens expose paginated order and delivery records.
 - `GET /api/reports/{type}` uses `ReportQueryService` to scope order, listing, delivery, and other report data by authenticated role. Rider delivery reports return area/status/timestamps rather than exact buyer address/contact data. Admin order/delivery overview uses pagination.
 
@@ -80,6 +81,6 @@ The AI result is advisory except for the explicitly configured high-confidence a
 
 ## Verified gaps and deferred decisions
 
-- Checkout serializes inventory reservations and preserves snapshots, but the current API has no checkout idempotency key. A buyer who retries a completed POST as a new request can create another order if stock remains. A robust idempotency contract must coordinate multi-seller orders with PayMongo session creation/recovery; it is not inferred here.
+- Checkout requires an idempotency key and stores the request/order mapping. Retrying the same checkout request returns the existing order set without reserving inventory again; reusing the key with a different request is rejected.
 - Seller retry is automatic reassignment, not a manual rider override. The system has no reasoned, audited manual rider reassignment workflow.
 - Location timestamps prevent duplicate/out-of-order updates relative to a previously saved capture, but do not establish device authenticity or a configurable maximum age.

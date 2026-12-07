@@ -1,7 +1,8 @@
 import React from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { addRoadTrail, createTruckMapIcon, fetchRoadRoute, type MapPoint } from '../../shared/maps';
+import { FarmgateMapWorkspace } from '../../shared/components/FarmgateMapChrome';
+import { addRoadTrail, createFarmgateMapMarker, createFarmgateMapTooltip, farmgateMapFitBoundsOptions, fetchRoadRoute, formatRoadDistance, formatRoadDuration, observeFarmgateMapResize, type FarmgateMapMarkerType, type MapPoint, type RoadRoute } from '../../shared/maps';
 
 export type NearbyOrder = {
     id: number;
@@ -31,6 +32,8 @@ type NearbyOrdersMapProps = {
     selectedOfferId: number | null;
     riderLocation: { latitude: number; longitude: number } | null;
     onSelectOffer: (offerId: number) => void;
+    onLocate?: () => void;
+    locating?: boolean;
 };
 
 type Point = [number, number];
@@ -43,23 +46,22 @@ function point(latitude: number | null, longitude: number | null): Point | null 
     return [latitude, longitude];
 }
 
-function markerIcon(label: string, markerType: 'rider' | 'pickup' | 'dropoff', selected: boolean) {
-    if (markerType === 'rider') return createTruckMapIcon('rider-nearby-marker is-rider');
-    return L.divIcon({
-        className: `rider-nearby-marker is-${markerType} ${selected ? 'is-selected' : ''}`,
-        html: `<span>${label}</span>`,
-        iconSize: [40, 46],
-        iconAnchor: [20, 42],
-    });
+function markerIcon(markerType: FarmgateMapMarkerType, selected = false) {
+    return createFarmgateMapMarker(markerType, `rider-nearby-marker${selected ? ' is-selected' : ''}`);
 }
 
-export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSelectOffer }: NearbyOrdersMapProps) {
+export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSelectOffer, onLocate, locating = false }: NearbyOrdersMapProps) {
     const containerRef = React.useRef<HTMLDivElement>(null);
     const mapRef = React.useRef<L.Map | null>(null);
     const markersRef = React.useRef<L.LayerGroup | null>(null);
     const roadTrailRef = React.useRef<L.LayerGroup | null>(null);
     const riderMarkerRef = React.useRef<L.Marker | null>(null);
+    const previousFitKeyRef = React.useRef('');
     const onSelectRef = React.useRef(onSelectOffer);
+    const mapId = React.useId();
+    const [routeError, setRouteError] = React.useState('');
+    const [routeLoading, setRouteLoading] = React.useState(false);
+    const [selectedRoute, setSelectedRoute] = React.useState<RoadRoute | null>(null);
     const riderPoint = React.useMemo(
         () => point(riderLocation?.latitude ?? null, riderLocation?.longitude ?? null),
         [riderLocation?.latitude, riderLocation?.longitude],
@@ -68,8 +70,33 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
         point(offer.delivery.pickup_latitude_approximate, offer.delivery.pickup_longitude_approximate),
         point(offer.delivery.order.dropoff_latitude_approximate, offer.delivery.order.dropoff_longitude_approximate),
     ]).filter((value): value is Point => value !== null), [offers]);
+    const hasPickupPoints = offers.some((offer) => point(
+        offer.delivery.pickup_latitude_approximate,
+        offer.delivery.pickup_longitude_approximate,
+    ) !== null);
+    const hasDropoffPoints = offers.some((offer) => point(
+        offer.delivery.order.dropoff_latitude_approximate,
+        offer.delivery.order.dropoff_longitude_approximate,
+    ) !== null);
     const mapPoints = [...(riderPoint ? [riderPoint] : []), ...offerPoints];
     const hasMapPoints = mapPoints.length > 0;
+    const offerGeometryKey = offers.map((offer) => [
+        offer.id,
+        offer.delivery.pickup_latitude_approximate,
+        offer.delivery.pickup_longitude_approximate,
+        offer.delivery.order.dropoff_latitude_approximate,
+        offer.delivery.order.dropoff_longitude_approximate,
+    ].join(':')).join('|');
+    const fitKey = `${offerGeometryKey}:${selectedOfferId ?? ''}`;
+    const selectedOffer = offers.find((offer) => offer.id === selectedOfferId);
+    const selectedPickup = selectedOffer
+        ? point(selectedOffer.delivery.pickup_latitude_approximate, selectedOffer.delivery.pickup_longitude_approximate)
+        : null;
+    const selectedDropoff = selectedOffer
+        ? point(selectedOffer.delivery.order.dropoff_latitude_approximate, selectedOffer.delivery.order.dropoff_longitude_approximate)
+        : null;
+    const selectedRoutePoints: MapPoint[] = [selectedPickup, selectedDropoff].filter((value): value is Point => value !== null);
+    const selectedRouteKey = JSON.stringify([selectedOfferId, selectedRoutePoints]);
 
     React.useEffect(() => {
         onSelectRef.current = onSelectOffer;
@@ -77,7 +104,7 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
 
     React.useEffect(() => {
         if (!containerRef.current || mapRef.current || !hasMapPoints) return undefined;
-        const map = L.map(containerRef.current, { scrollWheelZoom: false }).setView(mapPoints[0], 12);
+        const map = L.map(containerRef.current, { scrollWheelZoom: false, zoomControl: false }).setView(mapPoints[0], 12);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
             maxZoom: 19,
@@ -87,15 +114,18 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
         mapRef.current = map;
         markersRef.current = markers;
         roadTrailRef.current = roadTrail;
+        const stopObserving = observeFarmgateMapResize(map, containerRef.current);
         const frame = requestAnimationFrame(() => map.invalidateSize());
 
         return () => {
             cancelAnimationFrame(frame);
+            stopObserving();
             map.remove();
             mapRef.current = null;
             markersRef.current = null;
             roadTrailRef.current = null;
             riderMarkerRef.current = null;
+            previousFitKeyRef.current = '';
         };
     }, [hasMapPoints]);
 
@@ -106,7 +136,14 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
 
         markers.clearLayers();
         riderMarkerRef.current = null;
-        const bounds: Point[] = [];
+        const showPermanentLabels = window.matchMedia('(min-width: 761px)').matches;
+        const tooltipOptions: L.TooltipOptions = {
+            className: 'farmgate-map-tooltip',
+            direction: showPermanentLabels ? 'top' : 'auto',
+            offset: L.point(0, -12),
+            permanent: showPermanentLabels,
+            opacity: 1,
+        };
 
         offers.forEach((offer) => {
             const pickup = point(
@@ -120,115 +157,143 @@ export function NearbyOrdersMap({ offers, selectedOfferId, riderLocation, onSele
             const isSelected = offer.id === selectedOfferId;
 
             if (pickup) {
-                const marker = L.marker(pickup, { icon: markerIcon('P', 'pickup', isSelected) }).addTo(markers);
-                marker.bindTooltip(`Pickup area · ${offer.delivery.order.order_reference}`);
+                const marker = L.marker(pickup, { icon: markerIcon('pickup', isSelected) }).addTo(markers);
+                marker.bindTooltip(createFarmgateMapTooltip('PICKUP AREA', 'Pickup location', offer.delivery.order.order_reference), tooltipOptions);
                 marker.on('click', () => onSelectRef.current(offer.id));
-                bounds.push(pickup);
             }
             if (dropoff) {
-                const marker = L.marker(dropoff, { icon: markerIcon('D', 'dropoff', isSelected) }).addTo(markers);
-                marker.bindTooltip(`Approximate drop-off area · ${offer.delivery.order.order_reference}`);
+                const marker = L.marker(dropoff, { icon: markerIcon('dropoff', isSelected) }).addTo(markers);
+                marker.bindTooltip(createFarmgateMapTooltip('DROP-OFF AREA', 'Approximate delivery area', offer.delivery.order.order_reference), tooltipOptions);
                 marker.on('click', () => onSelectRef.current(offer.id));
-                bounds.push(dropoff);
-            }
-            if (pickup && dropoff) {
-                L.polyline([pickup, dropoff], {
-                    color: isSelected ? '#bc7040' : '#3f7252',
-                    dashArray: '5 7',
-                    weight: isSelected ? 4 : 2,
-                    opacity: 0.75,
-                }).addTo(markers);
             }
         });
 
         if (riderPoint) {
-            riderMarkerRef.current = L.marker(riderPoint, { icon: markerIcon('', 'rider', false) })
+            riderMarkerRef.current = L.marker(riderPoint, { icon: markerIcon('rider') })
                 .addTo(markers)
-                .bindTooltip('Your live location');
-            bounds.push(riderPoint);
-        } else {
-            riderMarkerRef.current = null;
+                .bindTooltip(createFarmgateMapTooltip('RIDER LOCATION', 'Your location'), tooltipOptions);
         }
-
-        if (selectedOfferId !== null) {
-            const selected = offers.find((offer) => offer.id === selectedOfferId);
-            const pickup = selected && point(
-                selected.delivery.pickup_latitude_approximate,
-                selected.delivery.pickup_longitude_approximate,
-            );
-            const dropoff = selected && point(
-                selected.delivery.order.dropoff_latitude_approximate,
-                selected.delivery.order.dropoff_longitude_approximate,
-            );
-            const selectedBounds = [riderPoint, pickup, dropoff].filter((value): value is Point => value !== null);
-            if (selectedBounds.length) {
-                map.fitBounds(L.latLngBounds(selectedBounds), { padding: [32, 32], maxZoom: 13 });
-                return;
-            }
-        }
-        if (bounds.length > 1) map.fitBounds(L.latLngBounds(bounds), { padding: [32, 32], maxZoom: 12 });
-        else if (bounds.length === 1) map.setView(bounds[0], 12);
     }, [hasMapPoints, offers, riderPoint, selectedOfferId]);
+
+    React.useEffect(() => {
+        const map = mapRef.current;
+        if (!map || !hasMapPoints || previousFitKeyRef.current === fitKey) return;
+        previousFitKeyRef.current = fitKey;
+        const pointsToFit: Point[] = selectedOfferId !== null && selectedRoutePoints.length
+            ? [riderPoint, ...selectedRoutePoints].filter((value): value is Point => value !== null)
+            : riderPoint && !offerPoints.length
+                ? [riderPoint]
+                : offerPoints;
+        if (pointsToFit.length > 1) map.fitBounds(L.latLngBounds(pointsToFit), farmgateMapFitBoundsOptions(map, selectedOfferId === null ? 12 : 14));
+        else if (pointsToFit.length === 1) map.setView(pointsToFit[0], 12);
+    }, [fitKey, hasMapPoints, offerPoints, riderPoint, selectedOfferId, selectedRoutePoints]);
 
     React.useEffect(() => {
         const map = mapRef.current;
         const roadTrail = roadTrailRef.current;
         roadTrail?.clearLayers();
-        if (!map || !roadTrail || selectedOfferId === null) return undefined;
-
-        const selected = offers.find((offer) => offer.id === selectedOfferId);
-        if (!selected) return undefined;
-        const pickup = point(selected.delivery.pickup_latitude_approximate, selected.delivery.pickup_longitude_approximate);
-        const dropoff = point(selected.delivery.order.dropoff_latitude_approximate, selected.delivery.order.dropoff_longitude_approximate);
-        const routePoints: MapPoint[] = [riderPoint, pickup, dropoff].filter((value): value is Point => value !== null);
-        if (routePoints.length < 2) return undefined;
+        if (!map || !roadTrail || selectedOfferId === null) {
+            setRouteLoading(false);
+            setSelectedRoute(null);
+            setRouteError('');
+            return undefined;
+        }
+        const routePoints = selectedRoutePoints;
+        if (routePoints.length < 2) {
+            setRouteLoading(false);
+            setSelectedRoute(null);
+            setRouteError('The selected order does not have valid pickup and drop-off coordinates for a road route.');
+            return undefined;
+        }
 
         const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 12_000);
         let active = true;
+        setRouteLoading(true);
+        setSelectedRoute(null);
+        setRouteError('');
         fetchRoadRoute(routePoints, controller.signal).then((route) => {
             if (!active) return;
             roadTrail.clearLayers();
-            roadTrail.addLayer(addRoadTrail(route, '#d86f3e'));
+            roadTrail.addLayer(addRoadTrail(route.points));
+            setSelectedRoute(route);
         }).catch(() => {
-            // The dashed direct path remains visible when road routing is unavailable.
+            if (active) setRouteError('Road route currently unavailable for this order.');
+        }).finally(() => {
+            window.clearTimeout(timeout);
+            if (active) setRouteLoading(false);
         });
 
         return () => {
             active = false;
             controller.abort();
+            window.clearTimeout(timeout);
         };
-    }, [offers, riderPoint, selectedOfferId]);
+    }, [selectedRouteKey]);
 
     function recenterMap() {
         const map = mapRef.current;
         if (!map) return;
-        if (riderPoint) {
-            map.setView(riderPoint, Math.max(map.getZoom(), 12));
-        } else if (offerPoints.length > 1) {
-            map.fitBounds(L.latLngBounds(offerPoints), { padding: [32, 32], maxZoom: 12 });
-        } else if (offerPoints.length === 1) {
-            map.setView(offerPoints[0], 12);
-        }
+        const selectedPoints: Point[] = selectedOfferId !== null && selectedRoutePoints.length
+            ? [riderPoint, ...selectedRoutePoints].filter((value): value is Point => value !== null)
+            : riderPoint && !offerPoints.length
+                ? [riderPoint]
+                : offerPoints;
+        if (selectedPoints.length > 1) map.fitBounds(L.latLngBounds(selectedPoints), farmgateMapFitBoundsOptions(map, 14));
+        else if (selectedPoints.length === 1) map.setView(selectedPoints[0], 12);
     }
 
-    return <div className="rider-nearby-map-frame">
-        {hasMapPoints ? <div
-            className="rider-nearby-map"
-            ref={containerRef}
-            role="region"
-            aria-label="Map of nearby delivery requests"
-        /> : <div className="rider-nearby-map rider-nearby-map-empty" role="region" aria-label="Map of nearby delivery requests">
-            <strong>Map location unavailable</strong>
-            <span>Share your location or wait for an order with available map coordinates.</span>
-        </div>}
-        {hasMapPoints && <div className="farmgate-map-legend" aria-label="Map legend">
-            <span><i className="farmgate-map-legend-truck"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h11v11H3zM14 10h4l3 3v4h-7z" /><circle cx="7.5" cy="18" r="1.8" /><circle cx="17.5" cy="18" r="1.8" /></svg></i>Your live location</span>
-            <span><i className="farmgate-map-legend-dot is-pickup">P</i>Pickup</span>
-            <span><i className="farmgate-map-legend-dot is-dropoff">D</i>Drop-off</span>
-            {selectedOfferId !== null && <span><i className="farmgate-map-legend-route" />Road route</span>}
-        </div>}
-        {hasMapPoints && <button className="rider-map-recenter" type="button" aria-label={riderPoint ? 'Recenter map on your location' : 'Recenter map on nearby orders'} title="Recenter map" onClick={recenterMap}>
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
-        </button>}
-    </div>;
+    return <FarmgateMapWorkspace
+        title="Nearby deliveries"
+        subtitle="Approximate pickup and drop-off areas"
+        mapId={mapId}
+        mapRef={mapRef}
+        onFit={recenterMap}
+        fitLabel={selectedOfferId === null ? 'Recenter on nearby orders' : 'Fit selected delivery route'}
+        onLocate={onLocate}
+        locating={locating}
+        hasMap={hasMapPoints}
+        sidebar={<>
+            <p className="rider-map-result-count">{offers.length} {offers.length === 1 ? 'order' : 'orders'} available to you</p>
+            {hasMapPoints && <div className="farmgate-map-legend" aria-label="Map legend">
+            {riderPoint && <span><i className="farmgate-map-legend-dot is-rider" aria-hidden="true" />Your location</span>}
+            {hasPickupPoints && <span><i className="farmgate-map-legend-dot is-pickup" aria-hidden="true" />Pickup</span>}
+            {hasDropoffPoints && <span><i className="farmgate-map-legend-dot is-dropoff" aria-hidden="true" />Drop-off</span>}
+            {selectedOfferId !== null && !routeError && <span><i className="farmgate-map-legend-route" aria-hidden="true" />Road route</span>}
+            </div>}
+            {routeLoading && <p className="buyer-order-route-help" role="status">Calculating selected road route…</p>}
+            {selectedRoute && <div className="farmgate-route-stats" aria-label="Selected order road route estimates">
+            <div><small>Selected road distance</small><strong>{formatRoadDistance(selectedRoute.distanceMeters)}</strong></div>
+            <div><small>Estimated road time</small><strong>{formatRoadDuration(selectedRoute.durationSeconds)}</strong></div>
+            </div>}
+            {routeError && <p className="buyer-order-route-help farmgate-map-notice" role="status">{routeError}</p>}
+            {hasMapPoints ? <div className="rider-nearby-expanded-list" aria-label="Nearby order locations">
+                {offers.map((offer) => {
+                    const selected = offer.id === selectedOfferId;
+                    return <button type="button" className={`rider-nearby-expanded-offer${selected ? ' is-selected' : ''}`} key={offer.id} aria-pressed={selected} onClick={() => onSelectOffer(offer.id)}>
+                        <strong>{offer.delivery.delivery_reference} · Order {offer.delivery.order.order_reference}</strong>
+                        <span>Pickup: {offer.delivery.pickup_area}</span>
+                        <span>Approximate drop-off: {offer.delivery.order.dropoff_area}</span>
+                        <small>{Number(offer.distance_km).toFixed(1)} km direct from rider at offer time</small>
+                    </button>;
+                })}
+            </div> : <div className="rider-nearby-map-empty">
+                <strong>Map location unavailable</strong>
+                <span>Share your location or wait for an order with available map coordinates.</span>
+            </div>}
+        </>}
+    >
+        {hasMapPoints
+            ? <div
+                className="rider-nearby-map farmgate-map-canvas"
+                id={`${mapId}-canvas`}
+                ref={containerRef}
+                role="region"
+                aria-label="Map of nearby delivery requests"
+            />
+            : <div className="rider-nearby-map rider-nearby-map-empty" role="region" aria-label="Map of nearby delivery requests">
+                <strong>Map location unavailable</strong>
+                <span>Share your location or wait for an order with available map coordinates.</span>
+            </div>}
+    </FarmgateMapWorkspace>;
 }

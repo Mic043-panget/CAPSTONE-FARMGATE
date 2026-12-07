@@ -3,10 +3,12 @@ import api, { initializeCsrf } from '../../lib/api';
 import { confirmAction, showSuccess } from '../../lib/alerts';
 import type { User } from '../../shared/types';
 import { SettingsCategoryIcon } from '../shared/SettingsCategoryIcon';
+import { FarmgateHelpLegal } from '../shared/FarmgateLegalInformation';
 import { RiderSetupGuide } from './RiderSetupGuide';
 import { ImageUploadPreview, IMAGE_UPLOAD_HINT, imageUploadError } from '../../shared/components/ImageUploadPreview';
 import { FileDropzone } from '../../shared/components/FileDropzone';
 import { compressProfileImage } from '../../shared/imageCompression';
+import { FeatureGuidesSettings } from '../../shared/components/FeatureIntroduction';
 
 type SettingsTab = 'profile' | 'password' | 'delivery' | 'vehicle' | 'payout' | 'notifications' | 'location';
 type PayoutMethod = { method_type: 'BANK' | 'GCASH'; status: string };
@@ -721,6 +723,7 @@ export function RiderAccountSettings({ user, onUserUpdated, onError, onReviewTut
                 <label className="buyer-account-setting-toggle"><span><strong>Order and delivery updates</strong><small>Assignment and order status notifications.</small></span><input type="checkbox" checked={preferences.order_notifications} disabled={preferenceBusy} onChange={(event) => void updatePreference('order_notifications', event.target.checked)} /></label>
                 <label className="buyer-account-setting-toggle"><span><strong>Chat notifications</strong><small>In-app notification when a direct message arrives.</small></span><input type="checkbox" checked={preferences.chat_notifications} disabled={preferenceBusy} onChange={(event) => void updatePreference('chat_notifications', event.target.checked)} /></label>
                 <label className="buyer-account-setting-toggle"><span><strong>Allow direct messages</strong><small>Allow eligible buyers and sellers to start or continue a direct conversation.</small></span><input type="checkbox" checked={preferences.allow_direct_messages} disabled={preferenceBusy} onChange={(event) => void updatePreference('allow_direct_messages', event.target.checked)} /></label>
+                <FeatureGuidesSettings role="RIDER" />
             </section>
             <section className="seller-settings-section rider-settings-panel" id="rider-settings-panel-location" role="tabpanel" aria-labelledby="rider-settings-tab-location" hidden={tab !== 'location'} tabIndex={-1}>
                 <RiderSettingsHeading icon="distance" eyebrow="Device permissions" title="Location access" description="Control location permission for delivery matching and verification." />
@@ -731,5 +734,6 @@ export function RiderAccountSettings({ user, onUserUpdated, onError, onReviewTut
             </section>
         </>}
         </section>
+        <FarmgateHelpLegal />
     </section>;
 }

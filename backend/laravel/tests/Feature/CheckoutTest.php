@@ -110,6 +110,7 @@ class CheckoutTest extends TestCase
         ])->assertOk()->assertJsonPath('subtotal', '19100.00');
 
         $checkout = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-selected-items-001',
             'items' => $selectedQuantities,
             'delivery_method' => 'SELF_PICKUP',
         ])->assertOk()
@@ -151,7 +152,7 @@ class CheckoutTest extends TestCase
             'quantity' => 2,
         ])->assertOk();
 
-        $checkout = $this->actingAs($buyer)->postJson('/api/checkout')
+        $checkout = $this->actingAs($buyer)->postJson('/api/checkout', ['idempotency_key' => 'checkout-order-snapshot-001'])
             ->assertOk()
             ->assertJsonStructure(['order' => ['order_reference']])
             ->assertJsonPath('order.status', 'PENDING_CONFIRMATION')
@@ -182,6 +183,103 @@ class CheckoutTest extends TestCase
         ]);
     }
 
+    public function test_checkout_retries_replay_the_same_order_without_deducting_stock_twice(): void
+    {
+        $buyer = User::factory()->create(['role' => Role::BUYER]);
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $category = Category::create(['name' => 'Goat', 'slug' => 'goat']);
+        $listing = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Boer Goat',
+            'quantity' => 3,
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 6000,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+        $this->actingAs($buyer)->postJson('/api/cart/items', ['listing_id' => $listing->id, 'quantity' => 1])->assertOk();
+        $cartItemId = $this->actingAs($buyer)->getJson('/api/cart')->json('items.0.id');
+        $payload = [
+            'idempotency_key' => 'checkout-replay-regression-001',
+            'items' => [['cart_item_id' => $cartItemId, 'quantity' => 1]],
+            'delivery_method' => 'SELF_PICKUP',
+            'payment_method' => 'COD',
+        ];
+
+        $firstCheckout = $this->actingAs($buyer)->postJson('/api/checkout', $payload)->assertOk();
+        $this->actingAs($buyer)->postJson('/api/checkout', $payload)
+            ->assertOk()
+            ->assertJsonPath('order.id', $firstCheckout->json('order.id'));
+
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('checkout_idempotency_requests', 1);
+        $this->assertDatabaseHas('livestock_listings', ['id' => $listing->id, 'quantity' => 2]);
+        $this->actingAs($buyer)->postJson('/api/checkout', [
+            ...$payload,
+            'items' => [['cart_item_id' => $cartItemId, 'quantity' => 2]],
+        ])->assertStatus(409);
+        $this->assertDatabaseCount('orders', 1);
+    }
+
+    public function test_checkout_requires_an_idempotency_key_before_creating_an_order(): void
+    {
+        $buyer = User::factory()->create(['role' => Role::BUYER]);
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $category = Category::create(['name' => 'Goat', 'slug' => 'goat']);
+        $listing = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Boer Goat',
+            'quantity' => 3,
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 6000,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+
+        $this->actingAs($buyer)->postJson('/api/checkout', [
+            'listing_id' => $listing->id,
+            'quantity' => 1,
+        ])->assertStatus(422)->assertJsonValidationErrors('idempotency_key');
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseHas('livestock_listings', ['id' => $listing->id, 'quantity' => 3]);
+    }
+
+    public function test_checkout_does_not_create_a_second_order_while_the_key_is_in_progress(): void
+    {
+        $buyer = User::factory()->create(['role' => Role::BUYER]);
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $category = Category::create(['name' => 'Goat', 'slug' => 'goat']);
+        $listing = LivestockListing::create([
+            'seller_id' => $seller->id,
+            'category_id' => $category->id,
+            'name' => 'Boer Goat',
+            'quantity' => 3,
+            'pricing_type' => PricingType::PER_HEAD,
+            'price_per_head' => 6000,
+            'status' => ListingStatus::ACTIVE,
+        ]);
+        $key = 'checkout-in-progress-001';
+        $fingerprint = hash('sha256', json_encode(['listing_id' => $listing->id, 'quantity' => 1], JSON_THROW_ON_ERROR));
+        DB::table('checkout_idempotency_requests')->insert([
+            'buyer_id' => $buyer->id,
+            'idempotency_key' => $key,
+            'request_hash' => $fingerprint,
+            'status' => 'PROCESSING',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => $key,
+            'listing_id' => $listing->id,
+            'quantity' => 1,
+        ])->assertStatus(409);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseHas('livestock_listings', ['id' => $listing->id, 'quantity' => 3]);
+    }
+
     public function test_mixed_category_checkout_reference_uses_seller_and_first_listing_hints(): void
     {
         $buyer = User::factory()->create(['role' => Role::BUYER]);
@@ -210,7 +308,7 @@ class CheckoutTest extends TestCase
         $this->actingAs($buyer)->postJson('/api/cart/items', ['listing_id' => $firstListing->id, 'quantity' => 1])->assertOk();
         $this->actingAs($buyer)->postJson('/api/cart/items', ['listing_id' => $secondListing->id, 'quantity' => 1])->assertOk();
 
-        $checkout = $this->actingAs($buyer)->postJson('/api/checkout')->assertOk();
+        $checkout = $this->actingAs($buyer)->postJson('/api/checkout', ['idempotency_key' => 'checkout-mixed-category-001'])->assertOk();
         $reference = $checkout->json('order.order_reference');
 
         $this->assertMatchesRegularExpression(
@@ -223,7 +321,7 @@ class CheckoutTest extends TestCase
             ->assertJsonPath('order.order_reference', $reference);
     }
 
-    public function test_self_pickup_checkout_saves_the_buyers_pinned_location_on_the_order(): void
+    public function test_self_pickup_checkout_keeps_the_buyers_delivery_destination_out_of_the_order(): void
     {
         $buyer = User::factory()->create(['role' => Role::BUYER]);
         $seller = User::factory()->create(['role' => Role::SELLER]);
@@ -237,11 +335,20 @@ class CheckoutTest extends TestCase
             'price_per_head' => 500,
             'status' => ListingStatus::ACTIVE,
         ]);
+        $seller->sellerProfile()->create([
+            'latitude' => 12.7771,
+            'longitude' => 121.3654,
+            'pickup_location_confirmed' => true,
+            'pickup_city_municipality' => 'Bongabong',
+            'pickup_province' => 'Oriental Mindoro',
+        ]);
 
         $response = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-self-pickup-001',
             'listing_id' => $listing->id,
             'quantity' => 1,
             'delivery_method' => 'SELF_PICKUP',
+            'buyer_contact' => ['phone_number' => '09123456789'],
             'buyer_location' => [
                 'latitude' => 12.7412,
                 'longitude' => 121.3821,
@@ -250,13 +357,17 @@ class CheckoutTest extends TestCase
             ],
         ])->assertOk()
             ->assertJsonPath('order.delivery_method', 'SELF_PICKUP')
-            ->assertJsonPath('order.shipping_address.latitude', 12.7412)
-            ->assertJsonPath('order.shipping_address.longitude', 121.3821);
+            ->assertJsonPath('order.shipping_address.phone_number', '09123456789')
+            ->assertJsonPath('order.seller_location_snapshot.latitude', 12.7771)
+            ->assertJsonMissingPath('order.shipping_address.latitude')
+            ->assertJsonMissingPath('order.shipping_address.longitude');
 
         $this->actingAs($buyer)->getJson('/api/orders/'.$response->json('order.id'))
             ->assertOk()
-            ->assertJsonPath('order.shipping_address.latitude', 12.7412)
-            ->assertJsonPath('order.shipping_address.longitude', 121.3821);
+            ->assertJsonMissingPath('order.shipping_address.latitude')
+            ->assertJsonMissingPath('order.shipping_address.longitude')
+            ->assertJsonPath('order.fulfillment.delivery_method', 'SELF_PICKUP')
+            ->assertJsonPath('order.fulfillment.status', 'PENDING');
     }
 
     public function test_per_kilo_quote_multiplies_the_buyers_selected_kilograms_by_the_kilo_price(): void
@@ -326,6 +437,7 @@ class CheckoutTest extends TestCase
             ],
         ])->assertOk();
         $checkout = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-saved-address-001',
             'delivery_method' => 'STANDARD_DELIVERY',
             'payment_method' => 'COD',
             'buyer_address_id' => $address->id,
@@ -455,6 +567,7 @@ class CheckoutTest extends TestCase
 
         $seller->sellerProfile()->update(['latitude' => 12.8]);
         $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-stale-quote-001',
             'delivery_method' => 'STANDARD_DELIVERY',
             'shipping_address' => $address,
             'delivery_quote_token' => $quote->json('delivery_quote_token'),
@@ -515,129 +628,22 @@ class CheckoutTest extends TestCase
             'pickup_barangay' => 'Poblacion',
             'pickup_city_municipality' => 'Bongabong',
             'pickup_province' => 'Oriental Mindoro',
+            'pickup_instructions' => 'Use the north gate.',
+            'seller_delivery_enabled' => true,
         ])->assertOk()
             ->assertJsonPath('profile.latitude', 12.7321)
             ->assertJsonPath('profile.longitude', 121.3654)
             ->assertJsonPath('profile.pickup_barangay', 'Poblacion')
             ->assertJsonPath('profile.pickup_city_municipality', 'Bongabong')
             ->assertJsonPath('profile.pickup_province', 'Oriental Mindoro')
-            ->assertJsonPath('profile.pickup_location_confirmed', true);
+            ->assertJsonPath('profile.pickup_location_confirmed', true)
+            ->assertJsonPath('profile.pickup_instructions', 'Use the north gate.')
+            ->assertJsonPath('profile.seller_delivery_enabled', true);
     }
 
-    public function test_paymongo_checkout_pays_all_seller_orders_after_signed_webhook(): void
+    public function test_checkout_uses_cod_without_starting_external_payment_processing(): void
     {
-        config(['services.paymongo.secret_key' => 'sk_test_checkout']);
-        config(['services.paymongo.webhook_secret' => 'whsec_test']);
-        Http::fake([
-            'https://api.paymongo.com/v2/checkout_sessions' => Http::response([
-                'data' => [
-                    'id' => 'cs_farmgate_test',
-                    'attributes' => ['checkout_url' => 'https://checkout.paymongo.test/session'],
-                ],
-            ]),
-        ]);
-
-        $buyer = User::factory()->create(['role' => Role::BUYER]);
-        $category = Category::create(['name' => 'Duck', 'slug' => 'duck']);
-        $sellerIds = [];
-        $listingIds = [];
-        foreach (['First seller', 'Second seller'] as $index => $sellerName) {
-            $seller = User::factory()->create(['role' => Role::SELLER, 'name' => $sellerName]);
-            $sellerIds[] = $seller->id;
-            $listing = LivestockListing::create([
-                'seller_id' => $seller->id,
-                'category_id' => $category->id,
-                'name' => 'Pekin Ducks '.$index,
-                'quantity' => 2,
-                'pricing_type' => PricingType::PER_HEAD,
-                'price_per_head' => 320,
-                'status' => ListingStatus::ACTIVE,
-            ]);
-            $listingIds[] = $listing->id;
-            $this->actingAs($buyer)->postJson('/api/cart/items', ['listing_id' => $listing->id, 'quantity' => 1])->assertOk();
-        }
-
-        $response = $this->actingAs($buyer)->postJson('/api/checkout', ['payment_method' => 'GCASH'])
-            ->assertOk()
-            ->assertJsonPath('checkout_url', 'https://checkout.paymongo.test/session');
-        $this->assertCount(2, $response->json('orders'));
-        $references = collect($response->json('orders'))->pluck('order_reference');
-        $this->assertCount(2, $references->unique());
-        foreach ($response->json('orders') as $order) {
-            $sellerIndex = array_search($order['seller_id'], $sellerIds, true);
-            $this->assertNotFalse($sellerIndex);
-            $this->assertMatchesRegularExpression(
-                '/^FG-DU-S'.str_pad((string) $order['seller_id'], 5, '0', STR_PAD_LEFT).'-P'.str_pad((string) $listingIds[$sellerIndex], 5, '0', STR_PAD_LEFT).'-[23456789A-HJ-NP-Z]{16}$/',
-                $order['order_reference'],
-            );
-        }
-        $this->assertDatabaseCount('orders', 2);
-        $this->assertDatabaseHas('orders', ['payment_status' => 'PENDING', 'paymongo_checkout_session_id' => 'cs_farmgate_test']);
-        Http::assertSent(fn ($request): bool => $request->url() === 'https://api.paymongo.com/v2/checkout_sessions'
-            && $request['data']['attributes']['payment_method_types'] === ['gcash']);
-        $checkoutRequest = Http::recorded()->first(fn ($recorded): bool => $recorded[0]->url() === 'https://api.paymongo.com/v2/checkout_sessions')[0];
-        $paymentDescriptions = collect($checkoutRequest['data']['attributes']['line_items'])
-            ->pluck('description')
-            ->implode(' ');
-        $this->assertSame(
-            'FARMGATE order '.$response->json('orders.0.order_reference'),
-            $checkoutRequest['data']['attributes']['description'],
-        );
-        foreach ($references as $reference) {
-            $this->assertStringContainsString('Order '.$reference, $paymentDescriptions);
-        }
-
-        $unpaidOrderId = $response->json('orders.0.id');
-        $this->actingAs(User::findOrFail($sellerIds[0]))->patchJson('/api/orders/'.$unpaidOrderId.'/status', [
-            'status' => OrderStatus::CONFIRMED->value,
-        ])->assertStatus(409);
-
-        $payload = [
-            'data' => [
-                'id' => 'evt_farmgate_test',
-                'type' => 'event',
-                'attributes' => [
-                    'type' => 'checkout_session.payment.paid',
-                    'livemode' => false,
-                    'data' => [
-                        'id' => 'cs_farmgate_test',
-                        'type' => 'checkout_session',
-                        'attributes' => [
-                            'reference_number' => (string) $unpaidOrderId,
-                            'payments' => [[
-                                'id' => 'pay_farmgate_test',
-                                'attributes' => [
-                                    'status' => 'paid',
-                                    'amount' => 64000,
-                                    'currency' => 'PHP',
-                                ],
-                            ],
-                            ]],
-                    ],
-                ],
-            ],
-        ];
-        $body = json_encode($payload, JSON_THROW_ON_ERROR);
-        $timestamp = (string) time();
-        $signature = hash_hmac('sha256', $timestamp.'.'.$body, 'whsec_test');
-        $this->call('POST', '/api/payments/paymongo/webhook', [], [], [], [
-            'HTTP_PAYMONGO_SIGNATURE' => 't='.$timestamp.',te='.$signature,
-            'CONTENT_TYPE' => 'application/json',
-            'HTTP_ACCEPT' => 'application/json',
-        ], $body)->assertOk();
-        $this->call('POST', '/api/payments/paymongo/webhook', [], [], [], [
-            'HTTP_PAYMONGO_SIGNATURE' => 't='.$timestamp.',te='.$signature,
-            'CONTENT_TYPE' => 'application/json',
-            'HTTP_ACCEPT' => 'application/json',
-        ], $body)->assertOk()->assertJsonPath('message', 'Duplicate webhook event ignored.');
-
-        $this->assertSame(2, Order::query()->where('payment_status', 'PAID')->count());
-        $this->assertNotNull(Order::query()->where('paymongo_checkout_session_id', 'cs_farmgate_test')->first()?->paid_at);
-        $this->assertDatabaseCount('paymongo_webhook_events', 1);
-    }
-
-    public function test_paymongo_checkout_requires_a_test_key_and_handles_invalid_credentials_safely(): void
-    {
+        Http::fake();
         $buyer = User::factory()->create(['role' => Role::BUYER]);
         $seller = User::factory()->create(['role' => Role::SELLER]);
         $category = Category::create(['name' => 'Goat', 'slug' => 'goat']);
@@ -652,30 +658,16 @@ class CheckoutTest extends TestCase
         ]);
         $this->actingAs($buyer)->postJson('/api/cart/items', ['listing_id' => $listing->id, 'quantity' => 1])->assertOk();
 
-        config(['services.paymongo.secret_key' => null]);
-        $this->actingAs($buyer)->postJson('/api/checkout', ['payment_method' => 'GCASH'])
-            ->assertStatus(503)
-            ->assertJsonPath('message', 'PayMongo test-mode credentials are required. Use cash on delivery or contact support.');
+        $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-cod-no-provider-001',
+            'delivery_method' => 'SELF_PICKUP',
+        ])->assertOk()
+            ->assertJsonPath('order.payment_method', 'COD')
+            ->assertJsonPath('order.payment_status', 'UNPAID')
+            ->assertJsonPath('checkout_url', null);
 
-        config(['services.paymongo.secret_key' => 'sk_live_must_not_be_used']);
-        $this->actingAs($buyer)->postJson('/api/checkout', ['payment_method' => 'GCASH'])
-            ->assertStatus(503);
-        $this->assertDatabaseCount('orders', 0);
-
-        config(['services.paymongo.secret_key' => 'sk_test_invalid_credentials']);
-        config(['services.frontend_url' => 'http://127.0.0.1:5173']);
-        Http::fake([
-            'https://api.paymongo.com/v2/checkout_sessions' => Http::response(['errors' => [['code' => 'authentication_error']]], 401),
-        ]);
-        $response = $this->actingAs($buyer)->postJson('/api/checkout', ['payment_method' => 'GCASH'])
-            ->assertStatus(502);
-        $this->assertStringNotContainsString('sk_test_invalid_credentials', $response->getContent());
-        $this->assertDatabaseHas('orders', ['payment_status' => 'FAILED', 'status' => OrderStatus::CANCELLED->value]);
-        $this->assertDatabaseHas('livestock_listings', ['id' => $listing->id, 'quantity' => 2]);
-        Http::assertSent(fn ($request): bool => $request->hasHeader(
-            'Authorization',
-            'Basic '.base64_encode('sk_test_invalid_credentials:'),
-        ));
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('orders', 1);
     }
 
     public function test_buy_now_checks_out_only_the_selected_listing_and_reserves_its_stock(): void
@@ -708,6 +700,7 @@ class CheckoutTest extends TestCase
         ])->assertOk();
 
         $response = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-buy-now-001',
             'listing_id' => $buyNowListing->id,
             'quantity' => 2,
         ])->assertOk()
@@ -1143,6 +1136,7 @@ class CheckoutTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('shipping', '100.00');
         $response = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-saved-delivery-001',
             'delivery_method' => 'STANDARD_DELIVERY',
             'buyer_address_id' => $address->id,
             'delivery_quote_token' => $quote->json('delivery_quote_token'),
@@ -1243,6 +1237,7 @@ class CheckoutTest extends TestCase
             ->assertJsonPath('delivery_distance_methods.'.$seller->id, 'OSRM_BARANGAY_ESTIMATE');
 
         $checkout = $this->actingAs($buyer)->postJson('/api/checkout', [
+            'idempotency_key' => 'checkout-distance-estimate-001',
             'delivery_method' => 'STANDARD_DELIVERY',
             'buyer_address_id' => $address->id,
             'delivery_quote_token' => $quote->json('delivery_quote_token'),

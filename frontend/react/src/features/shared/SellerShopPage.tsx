@@ -1,5 +1,5 @@
 import React from 'react';
-import api from '../../lib/api';
+import api, { initializeCsrf } from '../../lib/api';
 import type { Category, Listing } from '../../shared/types';
 import { Pagination } from '../../shared/components/Pagination';
 import { ListingCardInsights } from '../../shared/components/ListingCardInsights';
@@ -25,18 +25,35 @@ type ShopPromotion = {
     ends_at: string;
     status: 'ACTIVE' | 'SCHEDULED';
 };
+type ShopOpeningHours = {
+    day_of_week: number;
+    opening_time: string | null;
+    closing_time: string | null;
+    is_closed: boolean;
+    is_open_24_hours: boolean;
+};
+type ShopAnnouncement = { id: number; title: string; message: string; published_at: string };
 type ShopResponse = {
     seller: {
         id: number;
         name: string;
         business_name: string | null;
         shop_name: string | null;
+        shop_description: string | null;
         shop_image_url: string | null;
+        shop_banner_url?: string | null;
+        shop_primary_color?: string | null;
+        shop_accent_color?: string | null;
         is_verified: boolean;
+        away_until: string | null;
+        opening_hours: ShopOpeningHours[];
+        followers_count: number;
+        is_following: boolean;
     };
     listings: { data: Listing[]; current_page: number; last_page: number; total: number };
     categories: Category[];
     promotions: ShopPromotion[];
+    announcements: ShopAnnouncement[];
     rating_average: number;
     review_count: number;
     reviews: { data: ShopReview[]; current_page: number; last_page: number; total: number };
@@ -48,13 +65,15 @@ function listingPrice(listing: Listing): number {
     return Number(listing.current_price ?? (listing.pricing_type === 'PER_KILO' ? listing.price_per_kilo : listing.price_per_head));
 }
 
-export function SellerShopPage({ sellerId, onOpenListing, onMessageSeller, onBack, onError, canEstimateDelivery = false, onManageAddresses }: {
+export function SellerShopPage({ sellerId, onOpenListing, onMessageSeller, onBack, onError, canEstimateDelivery = false, canFollow = false, onRequireLogin, onManageAddresses }: {
     sellerId: number;
     onOpenListing: (listingId: number, shopListings?: Listing[]) => void;
     onMessageSeller: (sellerId: number) => void;
     onBack: () => void;
     onError: (message: string) => void;
     canEstimateDelivery?: boolean;
+    canFollow?: boolean;
+    onRequireLogin?: () => void;
     onManageAddresses?: () => void;
 }) {
     const [shop, setShop] = React.useState<ShopResponse | null>(null);
@@ -65,6 +84,7 @@ export function SellerShopPage({ sellerId, onOpenListing, onMessageSeller, onBac
     const [loading, setLoading] = React.useState(true);
     const [error, setError] = React.useState('');
     const [retry, setRetry] = React.useState(0);
+    const [followBusy, setFollowBusy] = React.useState(false);
     const debouncedSearch = useDebouncedValue(search);
     const requestId = React.useRef(0);
     const delivery = useListingDeliveryEstimates({
@@ -103,6 +123,35 @@ export function SellerShopPage({ sellerId, onOpenListing, onMessageSeller, onBac
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
+    async function toggleFollow() {
+        if (!canFollow) {
+            onRequireLogin?.();
+            return;
+        }
+        if (!shop) return;
+        setFollowBusy(true);
+        try {
+            await initializeCsrf();
+            if (shop.seller.is_following) {
+                await api.delete(`/api/sellers/${sellerId}/follow`);
+            } else {
+                await api.post(`/api/sellers/${sellerId}/follow`);
+            }
+            setShop((current) => current ? {
+                ...current,
+                seller: {
+                    ...current.seller,
+                    is_following: !current.seller.is_following,
+                    followers_count: Math.max(0, current.seller.followers_count + (current.seller.is_following ? -1 : 1)),
+                },
+            } : current);
+        } catch (requestError: any) {
+            onError(requestError.userMessage ?? requestError.response?.data?.message ?? 'Shop follow status could not be updated.');
+        } finally {
+            setFollowBusy(false);
+        }
+    }
+
     function openShopListing(listingId: number) {
         if (!shop || shop.seller.id !== sellerId) {
             onError('This seller listing is no longer available.');
@@ -123,13 +172,18 @@ export function SellerShopPage({ sellerId, onOpenListing, onMessageSeller, onBac
     }
 
     const sellerName = shop?.seller.shop_name?.trim() || shop?.seller.business_name?.trim() || shop?.seller.name || 'Seller farm';
+    const shopStyle: React.CSSProperties = {
+        '--seller-shop-primary': shop?.seller.shop_primary_color || '#28573d',
+        '--seller-shop-accent': shop?.seller.shop_accent_color || '#85a779',
+    } as React.CSSProperties;
 
     return <main className="seller-shop-page" aria-labelledby="seller-shop-title">
         <button className="product-back-link" type="button" onClick={onBack}>← Back to livestock</button>
         {loading && (!shop || shop.seller.id !== sellerId) ? <p className="seller-shop-state" role="status">Loading seller farm…</p>
             : error && (!shop || shop.seller.id !== sellerId) ? <div className="seller-shop-state seller-shop-error" role="alert"><p>{error}</p><button type="button" onClick={() => setRetry((value) => value + 1)}>Try again</button></div>
                 : shop && shop.seller.id === sellerId && <>
-                    <header className="seller-shop-header">
+                    <header className="seller-shop-header" style={shopStyle}>
+                        {shop.seller.shop_banner_url && <div className="seller-shop-banner"><img src={shop.seller.shop_banner_url} alt="" /></div>}
                         <div className="seller-shop-avatar" aria-hidden="true">{shop.seller.shop_image_url ? <img src={shop.seller.shop_image_url} alt="" /> : sellerName.slice(0, 1).toUpperCase()}</div>
                         <div className="seller-shop-profile">
                             <p className="eyebrow">Farmgate seller farm</p>
@@ -138,8 +192,26 @@ export function SellerShopPage({ sellerId, onOpenListing, onMessageSeller, onBac
                             {shop.seller.is_verified && <span className="seller-shop-verified">Verified seller</span>}
                             <p className="seller-shop-rating"><span aria-label={`${shop.rating_average} out of 5 stars`}>{'★'.repeat(Math.round(shop.rating_average))}{'☆'.repeat(5 - Math.round(shop.rating_average))}</span> <strong>{shop.rating_average.toFixed(1)}</strong> · {shop.review_count} {shop.review_count === 1 ? 'review' : 'reviews'}</p>
                         </div>
-                        <button className="seller-shop-chat" type="button" onClick={() => onMessageSeller(sellerId)}>Chat with seller</button>
+                        <div className="seller-shop-actions">
+                            <span className="seller-shop-followers">{shop.seller.followers_count} followers</span>
+                            {canFollow && <button className="seller-shop-follow" type="button" disabled={followBusy} onClick={() => void toggleFollow()}>{followBusy ? 'Updating…' : shop.seller.is_following ? 'Following' : 'Follow shop'}</button>}
+                            <button className="seller-shop-chat" type="button" onClick={() => onMessageSeller(sellerId)}>Chat with seller</button>
+                        </div>
                     </header>
+                    {(shop.seller.shop_description || shop.seller.away_until || shop.seller.opening_hours.length > 0) && <section className="seller-shop-information" aria-label="Farm information">
+                        {shop.seller.shop_description && <p>{shop.seller.shop_description}</p>}
+                        {shop.seller.away_until && <p className="seller-shop-away-notice" role="status">Temporarily away — accepting new orders again from {new Date(shop.seller.away_until).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' })}.</p>}
+                        {shop.seller.opening_hours.length > 0 && <dl className="seller-shop-opening-hours">
+                            {shop.seller.opening_hours.map((hours) => <div key={hours.day_of_week}>
+                                <dt>{['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][hours.day_of_week]}</dt>
+                                <dd>{hours.is_closed ? 'Closed' : hours.is_open_24_hours ? 'Open all day' : `${hours.opening_time}–${hours.closing_time}`}</dd>
+                            </div>)}
+                        </dl>}
+                    </section>}
+                    {shop.announcements.length > 0 && <section className="seller-shop-announcements" aria-label="Shop announcements">
+                        <h2>Shop announcements</h2>
+                        {shop.announcements.map((announcement) => <article key={announcement.id}><h3>{announcement.title}</h3><p>{announcement.message}</p><time dateTime={announcement.published_at}>{new Date(announcement.published_at).toLocaleDateString('en-PH')}</time></article>)}
+                    </section>}
 
                     {!!shop.promotions.length && <section className="seller-shop-promotions" aria-labelledby="seller-shop-promotions-title">
                         <div className="seller-shop-section-heading"><div><p className="eyebrow">Upcoming and active</p><h2 id="seller-shop-promotions-title">Current promotions</h2></div></div>

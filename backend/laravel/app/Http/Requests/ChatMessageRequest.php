@@ -31,7 +31,7 @@ class ChatMessageRequest extends FormRequest
             'report.search' => ['nullable', 'string', 'max:100'],
             'report.order_status' => ['nullable', 'string', 'in:PENDING_CONFIRMATION,CONFIRMED,PREPARING,READY_FOR_PICKUP,FULFILLING,COMPLETED,CANCELLED,REJECTED'],
             'report.payment_status' => ['nullable', 'string', 'in:PENDING,PAID,UNPAID,FAILED'],
-            'report.payment_method' => ['nullable', 'string', 'in:COD,GCASH,CARD,GOOGLE_PAY'],
+            'report.payment_method' => ['nullable', 'string', 'in:COD,GCASH,QRPH'],
             'report.role' => ['nullable', 'string', 'in:ADMIN,SELLER,BUYER,RIDER'],
             'report.account_status' => ['nullable', 'string', 'in:VERIFIED,UNVERIFIED'],
             'report.complaint_type' => ['nullable', 'string', 'max:120'],

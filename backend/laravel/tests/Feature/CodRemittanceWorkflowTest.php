@@ -224,7 +224,7 @@ class CodRemittanceWorkflowTest extends TestCase
             ->assertJsonPath('remittances_awaiting_review.count', 1)
             ->assertJsonPath('remittances_awaiting_review.amount_cents', 10000)
             ->assertJsonPath('seller_payouts_pending.count', 0)
-            ->assertJsonPath('paymongo_payouts_enabled', false);
+            ->assertJsonMissingPath('payment_providers');
         $proofUrl = $this->getJson('/api/admin/cod/remittances')->json('remittances.data.0.collections.0.proof_url');
         $this->get($proofUrl)->assertOk()->assertHeader('Content-Type', 'image/webp');
         $this->actingAs($admin)
@@ -263,7 +263,7 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->assertDatabaseHas('seller_payouts', [
             'order_id' => $actors['order']->id,
             'seller_id' => $actors['seller']->id,
-            'amount_cents' => 8000,
+            'amount_cents' => 6000,
             'status' => 'PENDING_SETUP',
         ]);
         $payout = SellerPayout::query()->firstOrFail();
@@ -308,7 +308,7 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->actingAs($admin)
             ->post('/api/admin/seller-payouts/'.$payout->id.'/manual-confirm', [
                 'external_reference' => 'offline-transfer-confirmation-01',
-                'amount_cents' => 8000,
+                'amount_cents' => 6000,
                 'paid_at' => today()->toDateString(),
                 'reason' => 'Attempt before manual payouts are enabled.',
                 'externally_completed_confirmed' => true,
@@ -339,7 +339,7 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->actingAs($admin)
             ->postJson('/api/admin/seller-payouts/'.$payout->id.'/manual-confirm', [
                 'external_reference' => 'offline-transfer-confirmation-01',
-                'amount_cents' => 8000,
+                'amount_cents' => 6000,
                 'paid_at' => today()->toDateString(),
                 'reason' => 'Creator cannot independently confirm the transfer.',
                 'externally_completed_confirmed' => true,
@@ -349,7 +349,7 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->actingAs($confirmingAdmin)
             ->post('/api/admin/seller-payouts/'.$payout->id.'/manual-confirm', [
                 'external_reference' => 'offline-transfer-confirmation-01',
-                'amount_cents' => 8000,
+                'amount_cents' => 6000,
                 'paid_at' => today()->toDateString(),
                 'reason' => 'A confirmation attestation is required before recording.',
             ])
@@ -358,7 +358,7 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->actingAs($confirmingAdmin)
             ->post('/api/admin/seller-payouts/'.$payout->id.'/manual-confirm', [
                 'external_reference' => 'offline-transfer-confirmation-01',
-                'amount_cents' => 8000,
+                'amount_cents' => 6000,
                 'paid_at' => today()->toDateString(),
                 'reason' => 'Recorded after independently reviewing the external transfer evidence.',
                 'externally_completed_confirmed' => true,
@@ -377,8 +377,8 @@ class CodRemittanceWorkflowTest extends TestCase
             ->assertJsonPath('confirmed_cod_received.count', 1)
             ->assertJsonPath('confirmed_cod_received.amount_cents', 10000)
             ->assertJsonPath('recorded_payouts.count', 1)
-            ->assertJsonPath('recorded_payouts.amount_cents', 8000);
-        $this->assertDatabaseHas('seller_payouts', ['id' => $payout->id, 'status' => 'PAID', 'amount_cents' => 8000]);
+            ->assertJsonPath('recorded_payouts.amount_cents', 6000);
+        $this->assertDatabaseHas('seller_payouts', ['id' => $payout->id, 'status' => 'PAID', 'amount_cents' => 6000]);
         $this->assertTrue(AuditLog::query()
             ->where('user_id', $confirmingAdmin->id)
             ->where('action', 'POST api/admin/seller-payouts/'.$payout->id.'/manual-confirm')
@@ -387,7 +387,7 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->actingAs($admin)
             ->post('/api/admin/seller-payouts/'.$payout->id.'/manual-confirm', [
                 'external_reference' => 'offline-transfer-confirmation-02',
-                'amount_cents' => 8000,
+                'amount_cents' => 6000,
                 'paid_at' => today()->toDateString(),
                 'reason' => 'Duplicate transfer confirmation should be blocked.',
                 'externally_completed_confirmed' => true,
@@ -398,15 +398,15 @@ class CodRemittanceWorkflowTest extends TestCase
         $this->actingAs($actors['seller'])
             ->getJson('/api/seller/payouts')
             ->assertOk()
-            ->assertJsonPath('payouts.data.0.amount_cents', 8000)
+            ->assertJsonPath('payouts.data.0.amount_cents', 6000)
             ->assertJsonPath('payouts.data.0.order.order_reference', $actors['order']->order_reference)
             ->assertJsonPath('payouts.data.0.destination_masked.identifier', '•••• 9012')
             ->assertJsonMissingPath('payouts.data.0.destination.account_number')
             ->assertJsonPath('summary.total.count', 1)
-            ->assertJsonPath('summary.total.amount_cents', 8000)
+            ->assertJsonPath('summary.total.amount_cents', 6000)
             ->assertJsonPath('summary.pending.amount_cents', 0)
             ->assertJsonPath('summary.processing.amount_cents', 0)
-            ->assertJsonPath('summary.paid.amount_cents', 8000);
+            ->assertJsonPath('summary.paid.amount_cents', 6000);
         $this->actingAs($actors['seller'])
             ->getJson('/api/seller/payouts?search='.$actors['order']->order_reference.'&status=PAID&sort=oldest')
             ->assertOk()
@@ -493,7 +493,7 @@ class CodRemittanceWorkflowTest extends TestCase
                 ->assertJsonPath('remittance.status', 'RECONCILED');
 
             $payout = SellerPayout::query()->firstOrFail();
-            $this->assertSame(9000, $payout->amount_cents);
+            $this->assertSame(7000, $payout->amount_cents);
             $this->assertSame('PENDING_SETUP', $payout->status);
             $this->assertNull($payout->paid_at);
             $this->assertSame('PAID', $actors['order']->fresh()->payment_status);
@@ -624,21 +624,16 @@ class CodRemittanceWorkflowTest extends TestCase
         ]);
     }
 
-    public function test_paymongo_remittance_submission_requires_provider_readiness(): void
+    public function test_unsupported_historical_receiving_type_cannot_be_used_for_remittance(): void
     {
-        config([
-            'services.paymongo.secret_key' => null,
-            'services.paymongo.webhook_secret' => null,
-            'payments.paymongo.configuration_verified' => false,
-        ]);
         $actors = $this->codOrder();
         $this->collectCashAsRider($actors)->assertCreated();
         $method = CodReceivingMethod::query()->create([
             'method_type' => 'PAYMONGO_QR',
-            'label' => 'Farmgate PayMongo receiving QR',
+            'label' => 'Historical online receiving QR',
             'instructions' => 'Transfer only to Farmgate.',
             'account_holder' => 'Farmgate Operations',
-            'bank_name' => 'PayMongo',
+            'bank_name' => 'Historical',
             'account_number' => 'merchant-12345',
             'status' => 'ACTIVE',
             'configured_by' => User::factory()->create(['role' => Role::ADMIN])->id,
@@ -646,24 +641,15 @@ class CodRemittanceWorkflowTest extends TestCase
         $payload = [
             'method_type' => 'PAYMONGO_QR',
             'receiving_method_id' => $method->id,
-            'transaction_reference' => 'PAYMONGO-TXN-ONCE-12345',
-            'proof' => UploadedFile::fake()->image('paymongo-transfer-proof.png'),
+            'transaction_reference' => 'LEGACY-TXN-ONCE-12345',
+            'proof' => UploadedFile::fake()->image('legacy-transfer-proof.png'),
         ];
 
         $this->actingAs($actors['rider'])
             ->post('/api/riders/cod/remittances', $payload)
-            ->assertStatus(503);
+            ->assertUnprocessable();
         $this->assertSame(0, CodRemittance::query()->count());
-
-        config([
-            'services.paymongo.secret_key' => 'sk_test_server-only-example',
-            'services.paymongo.webhook_secret' => 'whsk_server-only-example',
-            'payments.paymongo.configuration_verified' => true,
-        ]);
-        $this->actingAs($actors['rider'])
-            ->post('/api/riders/cod/remittances', $payload)
-            ->assertCreated()
-            ->assertJsonPath('remittance.status', 'SUBMITTED');
+        $this->assertDatabaseHas('cod_receiving_methods', ['id' => $method->id, 'status' => 'ACTIVE']);
     }
 
     /**

@@ -12,6 +12,7 @@ use App\Models\Delivery;
 use App\Models\LoginHistory;
 use App\Models\Order;
 use App\Models\Review;
+use App\Models\SellerCashCollection;
 use App\Models\User;
 use App\Services\OrderCaseWorkflowService;
 use Illuminate\Database\Eloquent\Builder;
@@ -68,6 +69,8 @@ class OverviewController extends Controller
             'buyer:id,name,email',
             'seller:id,name,email',
             'delivery:id,order_id,status',
+            'fulfillment:order_id,delivery_method,status',
+            'sellerCashCollection:order_id,reference,amount_cents,settlement_status,collected_at',
         ]);
         if ($request->filled('search')) {
             $searchText = trim((string) $request->input('search'));
@@ -110,11 +113,7 @@ class OverviewController extends Controller
 
         $orders = $query->paginate(15)->withQueryString();
         $orders->getCollection()->each(function (Order $order): void {
-            $displayStatus = $order->status === OrderStatus::FULFILLING
-                && $order->delivery?->status === DeliveryStatus::DELIVERED
-                ? 'DELIVERED'
-                : ($order->status === OrderStatus::FULFILLING ? 'ON THE WAY' : $order->status->value);
-            $order->setAttribute('display_status', $displayStatus);
+            $order->setAttribute('display_status', $this->displayStatus($order));
         });
 
         return response()->json([
@@ -134,6 +133,10 @@ class OverviewController extends Controller
             'delivery.rider:id,name,email',
             'delivery.statusHistory.actor:id,name',
             'delivery.proofCorrections.correctedBy:id,name',
+            'fulfillment.handedOverBy:id,name',
+            'fulfillment.proofRecordedBy:id,name',
+            'fulfillment.buyerConfirmedBy:id,name',
+            'sellerCashCollection.recordedBy:id,name',
             'statusHistory.actor:id,name',
             'activities',
             'complaints.opener:id,name,email',
@@ -173,6 +176,21 @@ class OverviewController extends Controller
                 ])->values(),
             ] : null,
         ] : null);
+        if ($order->fulfillment) {
+            $order->fulfillment->setAttribute(
+                'proof_url',
+                filled($order->fulfillment->delivery_proof_path)
+                    ? url('/api/orders/'.$order->id.'/fulfillment-proof')
+                    : null,
+            );
+            $order->fulfillment->setAttribute('proof_mime_type', $order->fulfillment->delivery_proof_mime_type);
+            $order->fulfillment->setAttribute(
+                'has_open_complaint',
+                $order->complaints->contains(fn ($complaint): bool => $complaint->case_type === 'COMPLAINT'
+                    && ! in_array($complaint->status->value, ['RESOLVED', 'REJECTED'], true)),
+            );
+            $order->fulfillment->makeHidden(['delivery_proof_path', 'delivery_proof_sha256', 'delivery_proof_mime_type']);
+        }
         $order->setAttribute(
             'delivery_reconciliation_required',
             $order->status === OrderStatus::COMPLETED
@@ -200,14 +218,39 @@ class OverviewController extends Controller
             ->latest()
             ->limit(50)
             ->get());
-        $order->setAttribute(
-            'display_status',
-            $order->status === OrderStatus::FULFILLING && $order->delivery?->status === DeliveryStatus::DELIVERED
-                ? 'DELIVERED'
-                : ($order->status === OrderStatus::FULFILLING ? 'ON THE WAY' : $order->status->value),
-        );
+        $order->setAttribute('display_status', $this->displayStatus($order));
 
         return response()->json(['order' => $order]);
+    }
+
+    public function sellerCashCollections(Request $request): JsonResponse
+    {
+        $this->admin($request);
+        $data = $request->validate([
+            'search' => ['nullable', 'string', 'max:120'],
+            'per_page' => ['nullable', 'integer', 'min:5', 'max:50'],
+        ]);
+        $query = SellerCashCollection::query()
+            ->with([
+                'order:id,order_reference,status,payment_status,total_amount,delivery_method,buyer_id',
+                'order.buyer:id,name',
+                'seller:id,name',
+                'recordedBy:id,name',
+            ])
+            ->orderByDesc('collected_at')
+            ->orderByDesc('id');
+        if (filled($data['search'] ?? null)) {
+            $term = trim($data['search']);
+            $query->where(function (Builder $search) use ($term): void {
+                $search->where('reference', 'like', '%'.$term.'%')
+                    ->orWhereHas('order', fn (Builder $order) => $order->where('order_reference', 'like', '%'.$term.'%'))
+                    ->orWhereHas('seller', fn (Builder $seller) => $seller->where('name', 'like', '%'.$term.'%'));
+            });
+        }
+
+        return response()->json([
+            'seller_cash_collections' => $query->paginate((int) ($data['per_page'] ?? 10))->withQueryString(),
+        ])->header('Cache-Control', 'private, no-store');
     }
 
     public function correctPrematureCompletion(Request $request, Order $order): JsonResponse
@@ -415,7 +458,10 @@ class OverviewController extends Controller
         if (in_array($sort, ['actor', 'role'], true)) {
             $query->leftJoin('users as audit_actors', 'audit_actors.id', '=', 'audit_logs.user_id')->select('audit_logs.*')->orderBy('audit_actors.'.($sort === 'actor' ? 'name' : 'role'), $direction);
         } else {
-            $query->orderBy(in_array($sort, ['created_at', 'action', 'database_action', 'entity_type', 'status_code'], true) ? $sort : 'created_at', $direction);
+            $column = in_array($sort, ['action', 'database_action', 'entity_type', 'status_code'], true)
+                ? $sort
+                : 'created_at';
+            $query->orderBy('audit_logs.'.$column, $direction);
         }
 
         return $query;
@@ -520,5 +566,28 @@ class OverviewController extends Controller
     private function admin(Request $request): void
     {
         abort_unless($request->user()?->role === Role::ADMIN, 403);
+    }
+
+    private function displayStatus(Order $order): string
+    {
+        if ($order->status === OrderStatus::FULFILLING
+            && $order->delivery?->status === DeliveryStatus::DELIVERED) {
+            return 'DELIVERED';
+        }
+
+        if (in_array($order->delivery_method, ['SELF_PICKUP', 'SELLER_DELIVERY'], true)
+            && $order->status === OrderStatus::FULFILLING) {
+            return match ($order->fulfillment?->status) {
+                'OUT_FOR_DELIVERY' => 'SELLER DELIVERY IN PROGRESS',
+                'AWAITING_BUYER_CONFIRMATION' => 'AWAITING BUYER CONFIRMATION',
+                default => 'DIRECT FULFILLMENT',
+            };
+        }
+
+        if ($order->status === OrderStatus::FULFILLING) {
+            return 'ON THE WAY';
+        }
+
+        return $order->status->value;
     }
 }

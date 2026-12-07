@@ -44,17 +44,6 @@ type Summary = {
     receiving_methods: { active_bank: number; active_qr: number; pending_verification: number };
     seller_destinations: { verified: number; pending_verification: number };
     manual_seller_payouts_enabled: boolean;
-    payment_providers: {
-        paymongo: {
-            credentials_configured: boolean;
-            test_mode_credentials: boolean;
-            webhook_signing_configured: boolean;
-            configuration_verified: boolean;
-            qr_receiving_ready: boolean;
-            seller_payouts_enabled: boolean;
-            seller_payouts_status: string;
-        };
-    };
     seller_payout_policy: { effective_policy_id: number | null; effective_version: string | null; effective_date: string | null; draft_count: number; approved_count: number; published_count: number };
     manual_payout_prerequisites: { destination_approval_active: boolean; verified_destination_count: number; unmet: string[] };
 };
@@ -106,7 +95,7 @@ const APPROVED_POLICY_SECTIONS: PolicySections = {
     timing: `Farmgate processes eligible payout records on weekends (Saturday and Sunday), with no cutoff. This is a processing schedule, not a promise that an external bank or payment rail settles during weekends. A payout remains pending until the external transfer is confirmed and recorded by an authorized admin or, if a verified provider integration is later configured, until successful provider confirmation.`,
     destination_requirements: `Farmgate pays only to a payout destination verified for the seller. The seller must review and acknowledge the effective policy before setup. A submitted or changed destination remains pending until an authorized administrator verifies it. Supported seller destination forms currently include bank and GCash details; payout access is limited to the seller and authorized payout personnel, and the application masks the details.`,
     fees: `The current configured seller fee rate is 0%. Each order’s saved seller_fee is authoritative; for orders covered by the current setting it should be PHP 0.00 unless the saved order records otherwise. The applicable fee schedule and delivery-fee treatment are disclosed here. No new or undisclosed fee is applied to an existing order after checkout.`,
-    failed_returned: `Farmgate does not currently have a configured and verified automated PayMongo seller payout integration. PayMongo payouts must not be represented as active until the actual account capability and integration are configured and verified. For a manual external transfer, an authorized administrator records it as paid only after confirming the transfer completed outside Farmgate and recording the external reference, amount, and date; a private receipt is optional. Failed, returned, or unverified transfers remain unpaid or need review; an administrator documents the outcome and notifies the seller without exposing full destination details.`,
+    failed_returned: `Farmgate does not initiate seller payouts. For a manual external transfer, an authorized administrator records it as paid only after confirming the transfer completed outside Farmgate and recording the external reference, amount, and date; a private receipt is optional. Failed, returned, or unverified transfers remain unpaid or need review; an administrator documents the outcome and notifies the seller without exposing full destination details.`,
     dispute_corrections: `Sellers may report a missing, delayed, incorrect, failed, or returned payout through Farmgate support. Farmgate reviews the payout record and available evidence, communicates the outcome, and documents any correction. An administrator must provide a reason for a status correction or override, and original transaction history must be preserved. The application does not calculate or record separate seller credits, discretionary amount adjustments, or additional deductions. Holds are limited to amounts reasonably related to an unresolved refund, return, complaint, reversal, suspected error, or legal requirement; unaffected amounts may continue where the system supports it.`,
 };
 function PaymentsSettingsIcon({ name }: { name: 'bank' | 'qr' | 'review' | 'policy' | 'controls' | 'verified' }) {
@@ -172,7 +161,7 @@ export function CodReceivingSettings({
     const [currentAdminId, setCurrentAdminId] = React.useState<number | null>(null);
     const [destinationPage, setDestinationPage] = React.useState(1);
     const [policyPage, setPolicyPage] = React.useState(1);
-    const [methodType, setMethodType] = React.useState<'BANK_TRANSFER' | 'BANK_QR' | 'PAYMONGO_QR'>('BANK_TRANSFER');
+    const [methodType, setMethodType] = React.useState<'BANK_TRANSFER' | 'BANK_QR'>('BANK_TRANSFER');
     const [label, setLabel] = React.useState('');
     const [instructions, setInstructions] = React.useState('');
     const [accountHolder, setAccountHolder] = React.useState('');
@@ -506,7 +495,8 @@ export function CodReceivingSettings({
     }
 
     const bankMethods = methods.filter((method) => method.method_type === 'BANK_TRANSFER');
-    const qrMethods = methods.filter((method) => method.method_type === 'BANK_QR' || method.method_type === 'PAYMONGO_QR');
+    const qrMethods = methods.filter((method) => method.method_type === 'BANK_QR');
+    const unsupportedMethods = methods.filter((method) => !['BANK_TRANSFER', 'BANK_QR'].includes(method.method_type));
 
     return <section className="payments-settings-page" aria-labelledby="cod-receiving-settings-title">
         <div className="payments-page-heading">
@@ -527,16 +517,6 @@ export function CodReceivingSettings({
                     <article><PaymentsSettingsIcon name="qr" /><span>Active QR methods</span><strong>{summary?.receiving_methods.active_qr ?? 0}</strong></article>
                     <article><PaymentsSettingsIcon name="review" /><span>Needs verification</span><strong>{summary?.receiving_methods.pending_verification ?? 0}</strong></article>
                 </div>
-                <details className="payments-provider-details">
-                    <summary>PayMongo setup · {summary?.payment_providers.paymongo.qr_receiving_ready ? 'Ready' : 'Setup required'}</summary>
-                    <div className="payments-provider-status" role="status" aria-label="PayMongo configuration status">
-                        <p>Server credentials <strong>{summary?.payment_providers.paymongo.credentials_configured ? 'Configured' : 'Missing'}</strong></p>
-                        <p>Test-mode API key <strong>{summary?.payment_providers.paymongo.test_mode_credentials ? 'Valid test key' : 'Missing or not a test key'}</strong></p>
-                        <p>Webhook secret <strong>{summary?.payment_providers.paymongo.webhook_signing_configured ? 'Configured' : 'Missing'}</strong></p>
-                        <p>Provider account verification <strong>{summary?.payment_providers.paymongo.configuration_verified ? 'Complete' : 'Pending'}</strong></p>
-                        <p className="payments-inline-note">Set PayMongo credentials on the server and verify the account before enabling its QR. Secrets are never shown here.</p>
-                    </div>
-                </details>
                 <div className="payments-settings-subsection">
                     <h4>Bank accounts</h4>
                     {!bankMethods.length ? <p className="payments-inline-empty">No bank receiving method configured.</p> : bankMethods.map((method) => <ReceivingMethodCard key={method.id} method={method} currentAdminId={currentAdminId} busy={busy} reason={verificationReason[method.id] ?? ''} confirmed={confirmation[method.id] ?? false} setReason={(reason) => setVerificationReason((current) => ({ ...current, [method.id]: reason }))} setConfirmed={(checked) => setConfirmation((current) => ({ ...current, [method.id]: checked }))} onVerify={() => void verifyMethod(method)} onDeactivate={() => void deactivateMethod(method)} onEnable={() => void enableMethod(method)} onUpdate={(data) => void updateMethod(method, data)} />)}
@@ -552,14 +532,14 @@ export function CodReceivingSettings({
                     <details className="payments-configure-method">
                         <summary>Add receiving method</summary>
                         <form className="cod-receiving-form seller-account-form" onSubmit={(event) => void save(event)}>
-                            <label>Receiving type<select value={methodType} onChange={(event) => setMethodType(event.target.value as 'BANK_TRANSFER' | 'BANK_QR' | 'PAYMONGO_QR')}><option value="BANK_TRANSFER">Bank account</option><option value="BANK_QR">Online banking QR</option><option value="PAYMONGO_QR">PayMongo receiving QR</option></select></label>
+                            <label>Receiving type<select value={methodType} onChange={(event) => setMethodType(event.target.value as 'BANK_TRANSFER' | 'BANK_QR')}><option value="BANK_TRANSFER">Bank account</option><option value="BANK_QR">Online banking QR</option></select></label>
                             <label>Display label<input required maxLength={100} value={label} onChange={(event) => setLabel(event.target.value)} /></label>
                             <label>Rider instructions<textarea required maxLength={1000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
                             <label>Farmgate account holder<input required maxLength={120} value={accountHolder} onChange={(event) => setAccountHolder(event.target.value)} /></label>
                             <label>Bank or receiving institution<input required maxLength={100} value={bankName} onChange={(event) => setBankName(event.target.value)} /></label>
                             <label>Receiving account identifier<input required minLength={5} maxLength={40} autoComplete="off" value={accountNumber} onChange={(event) => setAccountNumber(event.target.value)} /></label>
-                            {(methodType === 'BANK_QR' || methodType === 'PAYMONGO_QR') && <div>
-                                <FileDropzone label={methodType === 'PAYMONGO_QR' ? 'PayMongo receiving QR' : 'Bank receive-money QR'} accept="image/jpeg,image/png,image/webp" required onFiles={(files) => {
+                            {methodType === 'BANK_QR' && <div>
+                                <FileDropzone label="Bank receive-money QR" accept="image/jpeg,image/png,image/webp" required onFiles={(files) => {
                                 const selected = files[0] ?? null;
                                 const validationError = selected ? imageUploadError(selected) : null;
                                 if (validationError) {
@@ -573,6 +553,11 @@ export function CodReceivingSettings({
                         </form>
                     </details>
                 </div>
+                {!!unsupportedMethods.length && <div className="payments-settings-subsection">
+                    <h4>Unsupported historical methods</h4>
+                    <p className="payments-inline-note">These legacy records are retained for history but are unavailable to riders and cannot be reactivated.</p>
+                    {unsupportedMethods.map((method) => <p key={method.id} className="payments-inline-empty">{method.label} · {method.status.replaceAll('_', ' ')}</p>)}
+                </div>}
             </ResponsiveSettingsDisclosure>
 
             <ResponsiveSettingsDisclosure
@@ -668,7 +653,7 @@ export function CodReceivingSettings({
                 labelledBy="seller-payout-controls-title"
                 summary={<div className="payments-section-heading"><div><h3 id="seller-payout-controls-title">Seller payout controls</h3><span className={`status-pill ${summary?.manual_seller_payouts_enabled ? 'status-active' : ''}`}>{summary?.manual_seller_payouts_enabled ? 'Manual payout recording enabled' : 'Manual payout recording disabled'}</span></div></div>}
             >
-                <p className="payments-security-note">Manual recording only. Farmgate does not initiate bank or PayMongo transfers.</p>
+                <p className="payments-security-note">Manual recording only. Farmgate does not initiate bank transfers.</p>
                 <div className="payments-configuration-grid">
                     <article><PaymentsSettingsIcon name="verified" /><span>Verified destinations</span><strong>{summary?.manual_payout_prerequisites.verified_destination_count ?? 0}</strong></article>
                     <article><PaymentsSettingsIcon name="review" /><span>Awaiting review</span><strong>{summary?.seller_destinations.pending_verification ?? 0}</strong></article>
@@ -760,9 +745,9 @@ function ReceivingMethodCard({
     const [editReason, setEditReason] = React.useState('');
     const [qr, setQr] = React.useState<File | null>(null);
     const [qrError, setQrError] = React.useState('');
-    const methodLabel = method.method_type === 'BANK_QR' || method.method_type === 'PAYMONGO_QR'
-        ? method.method_type === 'PAYMONGO_QR' ? 'PayMongo receiving QR' : 'Online banking QR'
-        : 'Bank account';
+    const methodLabel = method.method_type === 'BANK_QR'
+        ? 'Online banking QR'
+        : method.method_type === 'BANK_TRANSFER' ? 'Bank account' : 'Unsupported historical method';
 
     return <ResponsiveSettingsDisclosure
         className="cod-receiving-method"
@@ -791,7 +776,7 @@ function ReceivingMethodCard({
                 <label>Bank or institution<input required maxLength={100} value={bankName} onChange={(event) => setBankName(event.target.value)} /></label>
                 <label>New account holder (optional)<input maxLength={120} value={accountHolder} onChange={(event) => setAccountHolder(event.target.value)} placeholder="Leave blank to keep current" /></label>
                 <label>New receiving account number (optional)<input minLength={5} maxLength={40} autoComplete="off" value={accountNumber} onChange={(event) => setAccountNumber(event.target.value)} placeholder="Leave blank to keep current" /></label>
-                {(method.method_type === 'BANK_QR' || method.method_type === 'PAYMONGO_QR') && <div>
+                {method.method_type === 'BANK_QR' && <div>
                     <FileDropzone label="Replace receiving QR (optional)" accept="image/jpeg,image/png,image/webp" onFiles={(files) => {
                     const selected = files[0] ?? null;
                     const validationError = selected ? imageUploadError(selected) : null;

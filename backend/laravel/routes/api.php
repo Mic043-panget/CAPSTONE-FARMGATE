@@ -1,15 +1,16 @@
 <?php
 
 use App\Http\Controllers\Api\AccountSettingsController;
-use App\Http\Controllers\Api\AiListingSearchController;
 use App\Http\Controllers\Api\Admin\ComplaintController as AdminComplaintController;
 use App\Http\Controllers\Api\Admin\DashboardController as AdminDashboardController;
 use App\Http\Controllers\Api\Admin\EmailDeliveryController as AdminEmailDeliveryController;
 use App\Http\Controllers\Api\Admin\ListingController as AdminListingController;
 use App\Http\Controllers\Api\Admin\OverviewController as AdminOverviewController;
 use App\Http\Controllers\Api\Admin\ReviewModerationController;
+use App\Http\Controllers\Api\Admin\SellerCenterAdminController;
 use App\Http\Controllers\Api\Admin\SettingsController as AdminSettingsController;
 use App\Http\Controllers\Api\Admin\UserAccountController;
+use App\Http\Controllers\Api\AiListingSearchController;
 use App\Http\Controllers\Api\AnalyticsController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\Buyer\AddressController as BuyerAddressController;
@@ -25,11 +26,13 @@ use App\Http\Controllers\Api\CodRemittanceController;
 use App\Http\Controllers\Api\DeliveryController;
 use App\Http\Controllers\Api\DeliveryTrackingController;
 use App\Http\Controllers\Api\EventController;
+use App\Http\Controllers\Api\FeatureIntroductionController;
 use App\Http\Controllers\Api\InterestController;
 use App\Http\Controllers\Api\ListingController;
+use App\Http\Controllers\Api\ListingMediaController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\OrderController;
-use App\Http\Controllers\Api\PayMongoWebhookController;
+use App\Http\Controllers\Api\OrderPaymentController;
 use App\Http\Controllers\Api\PhoneVerificationController;
 use App\Http\Controllers\Api\PromotionPageController;
 use App\Http\Controllers\Api\PublicSellerShopController;
@@ -41,11 +44,15 @@ use App\Http\Controllers\Api\RiderController;
 use App\Http\Controllers\Api\RiderPayoutController;
 use App\Http\Controllers\Api\Seller\ComplaintController as SellerComplaintController;
 use App\Http\Controllers\Api\Seller\DashboardController as SellerDashboardController;
+use App\Http\Controllers\Api\Seller\FulfillmentSettingsController;
 use App\Http\Controllers\Api\Seller\ProfileController as SellerProfileController;
-use App\Http\Controllers\Api\Seller\ShopProfileController as SellerShopProfileController;
 use App\Http\Controllers\Api\Seller\PromotionController as SellerPromotionController;
-use App\Http\Controllers\Api\SellerInventoryController;
 use App\Http\Controllers\Api\Seller\ReviewController as SellerReviewController;
+use App\Http\Controllers\Api\Seller\SellerAcademyController;
+use App\Http\Controllers\Api\Seller\SellerCenterController;
+use App\Http\Controllers\Api\Seller\SellerClosureController;
+use App\Http\Controllers\Api\Seller\ShopProfileController as SellerShopProfileController;
+use App\Http\Controllers\Api\SellerInventoryController;
 use App\Http\Controllers\Api\SellerPayoutDestinationController;
 use App\Http\Controllers\Api\SellerPayoutPolicyController;
 use App\Http\Controllers\Api\SellerRegistrationPhoneVerificationController;
@@ -53,8 +60,6 @@ use App\Http\Middleware\EnsureApprovedRider;
 use App\Http\Middleware\MaintenanceMode;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
-
-Route::post('/payments/paymongo/webhook', [PayMongoWebhookController::class, 'handle']);
 
 Route::middleware(MaintenanceMode::class)->group(function (): void {
     Route::get('/health', function () {
@@ -70,9 +75,15 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
     Route::get('/listings', [ListingController::class, 'index']);
     Route::post('/listings/nearby', [ListingController::class, 'index']);
     Route::get('/listings/{listing}', [ListingController::class, 'show']);
+    Route::get('/listing-media/{image}', [ListingMediaController::class, 'public'])->name('listing-media.public');
     Route::get('/promotions', [PromotionPageController::class, 'index']);
     Route::get('/promotions/{promotion}', [PromotionPageController::class, 'show']);
+    Route::get('/sellers/locations', [PublicSellerShopController::class, 'locations'])->middleware('throttle:60,1');
     Route::get('/sellers/{seller}/shop', [PublicSellerShopController::class, 'show']);
+    Route::get('/sellers/{seller}/followers', [SellerCenterController::class, 'followerCount'])->whereNumber('seller');
+    Route::get('/sellers/{seller}/announcements', [SellerCenterController::class, 'publicAnnouncements'])->whereNumber('seller');
+    Route::get('/sellers/{seller}/shop-image', [ListingMediaController::class, 'publicShop'])->name('seller.shop-image.public');
+    Route::get('/sellers/{seller}/shop-banner', [ListingMediaController::class, 'publicShopBanner'])->name('seller.shop-banner.public');
     Route::get('/events', [EventController::class, 'publicIndex']);
     Route::get('/review-media/{media}', [BuyerReviewController::class, 'publicMedia'])->name('review-media.public');
     Route::get('/orders/verify/{reference}', [OrderController::class, 'verify'])
@@ -81,11 +92,17 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
 
     Route::middleware('web')->group(function (): void {
         Route::get('/rider-registration/policy', [RiderApplicationController::class, 'policy']);
+        Route::get('/seller-registration/locations', [AuthController::class, 'sellerRegistrationLocations'])->middleware('throttle:30,1');
+        Route::get('/seller-registration/locations/{municipalityCode}/barangays', [AuthController::class, 'sellerRegistrationBarangays'])
+            ->where('municipalityCode', '[0-9]{10}')
+            ->middleware('throttle:60,1');
         Route::get('/auth/google/redirect', [AuthController::class, 'redirectToGoogle'])->middleware('throttle:auth');
         Route::get('/auth/google/callback', [AuthController::class, 'handleGoogleCallback'])->middleware('throttle:auth');
+        Route::get('/auth/seller/google-completion', [AuthController::class, 'googleSellerCompletion'])->middleware('throttle:auth');
 
         Route::middleware('throttle:auth')->group(function (): void {
             Route::post('/auth/register', [AuthController::class, 'register']);
+            Route::post('/auth/seller/google-completion', [AuthController::class, 'completeGoogleSellerRegistration']);
             Route::post('/rider-registration', [RiderApplicationController::class, 'register'])->middleware('throttle:auth');
             Route::post('/auth/seller-registration/phone/send', [SellerRegistrationPhoneVerificationController::class, 'send'])->middleware('throttle:5,1');
             Route::post('/auth/seller-registration/phone/verify', [SellerRegistrationPhoneVerificationController::class, 'verify'])->middleware('throttle:10,1');
@@ -97,6 +114,12 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
         Route::post('/chat/guest-messages', [ChatController::class, 'sendGuest'])->middleware('throttle:chat');
 
         Route::middleware('auth:sanctum')->group(function (): void {
+            Route::post('/sellers/{seller}/follow', [SellerCenterController::class, 'follow'])->whereNumber('seller')->middleware('throttle:30,1');
+            Route::delete('/sellers/{seller}/follow', [SellerCenterController::class, 'unfollow'])->whereNumber('seller')->middleware('throttle:30,1');
+            Route::get('/seller/listing-media/{image}', [ListingMediaController::class, 'seller'])->name('seller.listing-media.show');
+            Route::get('/seller/shop-image', [ListingMediaController::class, 'sellerShop'])->name('seller.shop-image.show');
+            Route::get('/admin/listing-media/{image}', [ListingMediaController::class, 'admin'])->name('admin.listing-media.show');
+            Route::get('/admin/sellers/{seller}/shop-image', [ListingMediaController::class, 'adminShop'])->whereNumber('seller')->name('admin.seller-shop-image.show');
             Route::get('/auth/user', [AuthController::class, 'user']);
             Route::get('/rider/application', [RiderApplicationController::class, 'show']);
             Route::get('/rider/earnings', [RiderPayoutController::class, 'earnings'])->middleware(EnsureApprovedRider::class);
@@ -114,6 +137,10 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
             Route::delete('/profile/photo', [AuthController::class, 'deletePhoto']);
             Route::get('/profile/settings', [AccountSettingsController::class, 'show']);
             Route::put('/profile/settings', [AccountSettingsController::class, 'update']);
+            Route::get('/feature-introductions', [FeatureIntroductionController::class, 'index']);
+            Route::put('/feature-introductions/preferences', [FeatureIntroductionController::class, 'updatePreference'])->middleware('throttle:10,1');
+            Route::post('/feature-introductions/acknowledge', [FeatureIntroductionController::class, 'acknowledge'])->middleware('throttle:30,1');
+            Route::delete('/feature-introductions/acknowledgements', [FeatureIntroductionController::class, 'reset'])->middleware('throttle:5,1');
             Route::post('/profile/email/verification-notification', [AccountSettingsController::class, 'resendVerification'])->middleware('throttle:6,1');
             Route::post('/auth/logout', [AuthController::class, 'logout']);
             Route::get('/calendar', [EventController::class, 'calendar']);
@@ -128,18 +155,56 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
             Route::get('/seller/inventory', [SellerInventoryController::class, 'index']);
             Route::get('/seller/inventory/orders/{orderReference}', [SellerInventoryController::class, 'orderDetails']);
             Route::get('/seller/profile', [SellerProfileController::class, 'show']);
-            Route::put('/seller/profile/location', [SellerProfileController::class, 'update']);
+            Route::get('/seller/fulfillment-settings', [FulfillmentSettingsController::class, 'show']);
+            Route::patch('/seller/fulfillment-settings', [FulfillmentSettingsController::class, 'update'])->middleware('throttle:10,1');
+            Route::get('/seller/payment-qr/{method}', [FulfillmentSettingsController::class, 'paymentQr'])
+                ->where('method', 'GCASH|QRPH')
+                ->name('seller.payment-qr');
+            Route::post('/seller/payment-qr/{method}', [FulfillmentSettingsController::class, 'uploadPaymentQr'])
+                ->where('method', 'GCASH|QRPH')
+                ->middleware('throttle:10,1');
+            Route::delete('/seller/payment-qr/{method}', [FulfillmentSettingsController::class, 'deletePaymentQr'])
+                ->where('method', 'GCASH|QRPH')
+                ->middleware('throttle:10,1');
+            Route::put('/seller/delivery-areas', [FulfillmentSettingsController::class, 'updateAreas'])->middleware('throttle:10,1');
+            Route::get('/seller/academy', [SellerAcademyController::class, 'index']);
+            Route::post('/seller/academy/lessons/{lessonId}/start', [SellerAcademyController::class, 'start'])->whereNumber('lessonId')->middleware('throttle:30,1');
+            Route::post('/seller/academy/lessons/{lessonId}/complete', [SellerAcademyController::class, 'complete'])->whereNumber('lessonId')->middleware('throttle:30,1');
+            Route::get('/seller/center', [SellerCenterController::class, 'overview']);
+            Route::post('/seller/announcements', [SellerCenterController::class, 'createAnnouncement'])->middleware('throttle:10,1');
+            Route::post('/seller/announcements/{announcementId}/publish', [SellerCenterController::class, 'publishAnnouncement'])->whereNumber('announcementId')->middleware('throttle:5,1');
+            Route::post('/seller/vouchers', [SellerCenterController::class, 'createVoucher'])->middleware('throttle:10,1');
+            Route::patch('/seller/vouchers/{voucherId}', [SellerCenterController::class, 'updateVoucherStatus'])->whereNumber('voucherId')->middleware('throttle:10,1');
+            Route::get('/seller/referral-code', [SellerCenterController::class, 'referralCode']);
+            Route::post('/seller/referrals/claim', [SellerCenterController::class, 'claimReferral'])->middleware('throttle:5,1');
+            Route::post('/seller/shop-closure-requests', [SellerClosureController::class, 'request'])->middleware('throttle:3,1');
+            Route::put('/seller/profile/location', [SellerProfileController::class, 'update'])->middleware('throttle:10,1');
             Route::get('/seller/shop-profile', [SellerShopProfileController::class, 'show']);
+            Route::put('/seller/shop-profile/details', [SellerShopProfileController::class, 'updateDetails'])->middleware('throttle:10,1');
+            Route::put('/seller/shop-profile/design', [SellerShopProfileController::class, 'updateDesign'])->middleware('throttle:10,1');
+            Route::get('/seller/shop-settings', [SellerShopProfileController::class, 'settings']);
+            Route::put('/seller/shop-settings', [SellerShopProfileController::class, 'updateSettings'])->middleware('throttle:10,1');
+            Route::get('/seller/shop/preview', [SellerShopProfileController::class, 'preview']);
             Route::post('/seller/shop-profile', [SellerShopProfileController::class, 'update'])->middleware('throttle:10,1');
+            Route::get('/seller/shop-banner', [ListingMediaController::class, 'sellerShopBanner'])->name('seller.shop-banner.show');
             Route::post('/seller/verification/submit', [SellerShopProfileController::class, 'submitVerification'])->middleware('throttle:5,1');
             Route::get('/admin/seller-verifications', [SellerShopProfileController::class, 'adminIndex']);
+            Route::get('/admin/seller-academy/lessons', [SellerCenterAdminController::class, 'academyLessons']);
+            Route::put('/admin/seller-academy/lessons/{lessonId}', [SellerCenterAdminController::class, 'updateAcademyLesson'])->whereNumber('lessonId')->middleware('throttle:20,1');
+            Route::get('/admin/seller-closure-requests', [SellerCenterAdminController::class, 'closureRequests']);
+            Route::post('/admin/seller-closure-requests/{requestId}/decision', [SellerCenterAdminController::class, 'decideClosureRequest'])->whereNumber('requestId')->middleware('throttle:10,1');
             Route::get('/admin/seller-verifications/{seller}', [SellerShopProfileController::class, 'adminShow'])->whereNumber('seller');
             Route::post('/admin/seller-verifications/{seller}/document/reviewed', [SellerShopProfileController::class, 'adminMarkDocumentReviewed'])->whereNumber('seller')->middleware('throttle:10,1');
+            Route::post('/admin/seller-verifications/{seller}/business-document/reviewed', [SellerShopProfileController::class, 'adminMarkBusinessDocumentReviewed'])->whereNumber('seller')->middleware('throttle:10,1');
             Route::post('/admin/seller-verifications/{seller}/decision', [SellerShopProfileController::class, 'adminDecision'])->whereNumber('seller')->middleware('throttle:10,1');
             Route::get('/admin/seller-verifications/{seller}/document', [SellerShopProfileController::class, 'adminDocument'])
                 ->whereNumber('seller')
                 ->middleware('signed')
                 ->name('admin.seller-verification-document');
+            Route::get('/admin/seller-verifications/{seller}/business-document', [SellerShopProfileController::class, 'adminBusinessDocument'])
+                ->whereNumber('seller')
+                ->middleware('signed')
+                ->name('admin.seller-business-verification-document');
             Route::get('/seller/promotions', [SellerPromotionController::class, 'index']);
             Route::get('/seller/promotions/eligible-listings', [SellerPromotionController::class, 'eligibleListings']);
             Route::post('/seller/promotions', [SellerPromotionController::class, 'store'])->middleware('throttle:30,1');
@@ -185,6 +250,7 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
             Route::get('/admin/deliveries/{delivery}', [AdminOverviewController::class, 'deliveryDetails']);
             Route::get('/admin/cod/remittances', [CodRemittanceController::class, 'adminRemittances']);
             Route::get('/admin/cod/summary', [CodRemittanceController::class, 'adminSummary']);
+            Route::get('/admin/seller-cash-collections', [AdminOverviewController::class, 'sellerCashCollections']);
             Route::post('/admin/cod/remittances/{remittance}/reconcile', [CodRemittanceController::class, 'reconcile'])->middleware('throttle:20,1');
             Route::get('/admin/cod/receiving-methods', [CodReceivingMethodController::class, 'adminIndex']);
             Route::post('/admin/cod/receiving-methods', [CodReceivingMethodController::class, 'store'])->middleware('throttle:10,1');
@@ -256,6 +322,20 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
             Route::get('/orders', [OrderController::class, 'index']);
             Route::get('/orders/{order}/chat-context', [OrderController::class, 'chatContext']);
             Route::get('/orders/{order}', [OrderController::class, 'show']);
+            Route::get('/orders/{order}/payment-qr', [OrderPaymentController::class, 'qr'])
+                ->middleware('throttle:30,1')
+                ->name('orders.payment-qr');
+            Route::post('/orders/{order}/payment-proofs', [OrderPaymentController::class, 'submitProof'])->middleware('throttle:10,1');
+            Route::get('/orders/{order}/payment-proofs/{proof}', [OrderPaymentController::class, 'proofFile'])
+                ->middleware('throttle:30,1')
+                ->name('orders.payment-proof');
+            Route::post('/orders/{order}/payment-proofs/{proof}/approve', [OrderPaymentController::class, 'approveProof'])->middleware('throttle:10,1');
+            Route::post('/orders/{order}/payment-proofs/{proof}/reject', [OrderPaymentController::class, 'rejectProof'])->middleware('throttle:10,1');
+            Route::get('/orders/{order}/fulfillment-proof', [OrderController::class, 'fulfillmentProof'])->middleware('throttle:30,1')->name('orders.fulfillment-proof');
+            Route::post('/orders/{order}/seller-delivery/start', [OrderController::class, 'startSellerDelivery'])->middleware('throttle:10,1');
+            Route::post('/orders/{order}/seller-pickup/handover', [OrderController::class, 'handOverPickup'])->middleware('throttle:10,1');
+            Route::post('/orders/{order}/seller-delivery/proof', [OrderController::class, 'submitSellerDeliveryProof'])->middleware('throttle:10,1');
+            Route::post('/orders/{order}/confirm-receipt', [OrderController::class, 'confirmBuyerReceipt'])->middleware('throttle:10,1');
             Route::post('/orders/{order}/request-update', [OrderController::class, 'requestUpdate'])->middleware('throttle:3,1');
             Route::post('/orders/{order}/delivery-code', [DeliveryTrackingController::class, 'issueCode'])->middleware('throttle:10,1');
             Route::patch('/orders/{order}/status', [OrderController::class, 'updateStatus']);
@@ -324,8 +404,8 @@ Route::middleware(MaintenanceMode::class)->group(function (): void {
             Route::patch('/admin/complaints/{complaint}', [AdminComplaintController::class, 'update']);
             Route::post('/admin/complaints/{complaint}/refund-approval', [AdminComplaintController::class, 'approveRefund']);
             Route::post('/admin/complaints/{complaint}/return-received', [AdminComplaintController::class, 'markReturnReceived']);
-            Route::post('/admin/complaints/{complaint}/manual-payout', [AdminComplaintController::class, 'recordManualPayout']);
-            Route::post('/admin/complaints/{complaint}/refund-sync', [AdminComplaintController::class, 'syncRefund']);
+            Route::post('/admin/complaints/{complaint}/manual-refund', [AdminComplaintController::class, 'recordManualRefund']);
+            Route::post('/admin/complaints/{complaint}/manual-payout', [AdminComplaintController::class, 'recordManualRefund']);
             Route::get('/cases/{complaint}/payout-evidence', [AdminComplaintController::class, 'payoutEvidence'])->name('case-payout-evidence.show');
             Route::get('/reports/{type}', [ReportController::class, 'index'])
                 ->whereIn('type', ['sales', 'transactions', 'listings', 'users', 'sellers', 'buyers', 'riders', 'categories', 'deliveries', 'complaints']);

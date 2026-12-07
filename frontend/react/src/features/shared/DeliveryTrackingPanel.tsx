@@ -27,7 +27,7 @@ function statusLabel(status: string): string {
     return status.toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-export function DeliveryTrackingPanel({ deliveryId, sellerName, buyerName, sellerLatitude, sellerLongitude, buyerLatitude, buyerLongitude, onStatusChange }: {
+export function DeliveryTrackingPanel({ deliveryId, sellerName, buyerName, sellerLatitude, sellerLongitude, buyerLatitude, buyerLongitude, sellerAddress, buyerAddress, deliveryMethod, onStatusChange }: {
     deliveryId: number;
     sellerName: string;
     buyerName: string;
@@ -35,6 +35,9 @@ export function DeliveryTrackingPanel({ deliveryId, sellerName, buyerName, selle
     sellerLongitude: number | string | null;
     buyerLatitude: number | string | null;
     buyerLongitude: number | string | null;
+    sellerAddress?: string | null;
+    buyerAddress?: string | null;
+    deliveryMethod?: string | null;
     onStatusChange?: (status: string) => void;
 }) {
     const [delivery, setDelivery] = React.useState<LiveDelivery | null>(null);
@@ -74,7 +77,7 @@ export function DeliveryTrackingPanel({ deliveryId, sellerName, buyerName, selle
 
     return <section className="delivery-tracking-panel" aria-label="Live delivery tracking">
         <div className="delivery-tracking-heading">
-            <div><p className="eyebrow">{delivery?.delivery_reference ?? 'Delivery tracking'}</p><h3>{delivery ? statusLabel(delivery.status) : 'Loading delivery status'}</h3></div>
+            <div><p className="eyebrow allow-text-selection">{delivery?.delivery_reference ?? 'Delivery tracking'}</p><h3>{delivery ? statusLabel(delivery.status) : 'Loading delivery status'}</h3></div>
             {delivery?.rider?.name && <span>Rider · {delivery.rider.name}</span>}
         </div>
         {loading && <p role="status">Loading the latest rider location…</p>}
@@ -100,9 +103,13 @@ export function DeliveryTrackingPanel({ deliveryId, sellerName, buyerName, selle
                 sellerLongitude={sellerLongitude}
                 buyerLatitude={buyerLatitude}
                 buyerLongitude={buyerLongitude}
+                sellerAddress={sellerAddress}
+                buyerAddress={buyerAddress}
+                deliveryMethod={deliveryMethod}
                 riderLatitude={delivery?.rider_location_latitude ?? null}
                 riderLongitude={delivery?.rider_location_longitude ?? null}
                 riderName={delivery?.rider?.name ?? 'Rider'}
+                riderLocationUpdatedAt={delivery?.rider_location_updated_at ?? null}
             />
         </React.Suspense>
     </section>;

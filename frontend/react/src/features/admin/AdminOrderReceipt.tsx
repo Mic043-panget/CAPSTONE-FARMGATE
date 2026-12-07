@@ -25,6 +25,38 @@ type AdminReceiptOrder = {
     payment_method?: string | null;
     payment_status?: string | null;
     delivery_method?: string | null;
+    seller_location_snapshot?: {
+        address?: string | null;
+        pickup_barangay?: string | null;
+        pickup_city_municipality?: string | null;
+        pickup_province?: string | null;
+        pickup_instructions?: string | null;
+        latitude?: number | string | null;
+        longitude?: number | string | null;
+    } | null;
+    fulfillment?: {
+        status: string;
+        seller_delivery_started_at?: string | null;
+        handed_over_at?: string | null;
+        handed_over_by?: { name: string } | null;
+        recipient_name?: string | null;
+        proof_captured_at?: string | null;
+        proof_recorded_at?: string | null;
+        proof_recorded_by?: { name: string } | null;
+        proof_url?: string | null;
+        proof_mime_type?: string | null;
+        delivery_notes?: string | null;
+        buyer_confirmed_at?: string | null;
+        buyer_confirmed_by?: { name: string } | null;
+        has_open_complaint?: boolean;
+    } | null;
+    seller_cash_collection?: {
+        reference: string;
+        amount_cents: number;
+        settlement_status: string;
+        collected_at: string;
+        recorded_by?: { name: string } | null;
+    } | null;
     delivery_reconciliation_required?: boolean;
     cod_reconciliation_evidence?: {
         collection_status: string;
@@ -89,6 +121,12 @@ function statusLabel(status: string): string {
 }
 
 function addressText(order: AdminReceiptOrder): string {
+    if (order.delivery_method === 'SELF_PICKUP') {
+        const snapshot = order.seller_location_snapshot;
+        return snapshot?.address
+            || [snapshot?.pickup_barangay, snapshot?.pickup_city_municipality, snapshot?.pickup_province].filter(Boolean).join(', ')
+            || 'Seller pickup location not recorded';
+    }
     const address = order.shipping_address;
     return [
         address?.street_address,
@@ -228,13 +266,25 @@ export function AdminOrderReceipt({ orderId, reference, onError, openInitially =
                     <p className="buyer-order-receipt-meta"><strong>{order.order_reference}</strong><br />Payment reference: {order.payment_reference ?? 'Not available'}<br />{new Date(order.created_at).toLocaleString()}</p>
                     <div className="buyer-order-receipt-parties">
                         <div><strong>Buyer</strong><span>{order.shipping_address?.recipient_name ?? order.buyer?.name ?? 'Buyer'}</span>{(order.shipping_address?.phone_number || order.buyer?.phone_number) && <span>{order.shipping_address?.phone_number ?? order.buyer?.phone_number}</span>}{order.buyer?.email && <span>{order.buyer.email}</span>}</div>
-                        <div><strong>{order.delivery_method === 'SELF_PICKUP' ? 'Pickup' : 'Delivery'}</strong><span>{order.delivery_method?.replaceAll('_', ' ') ?? 'Not specified'}</span><span>{addressText(order)}</span></div>
+                        <div><strong>{order.delivery_method === 'SELF_PICKUP' ? 'Seller pickup location' : 'Delivery destination'}</strong><span>{order.delivery_method?.replaceAll('_', ' ') ?? 'Not specified'}</span><span>{addressText(order)}</span>{order.delivery_method === 'SELF_PICKUP' && order.seller_location_snapshot?.pickup_instructions && <span>Instructions: {order.seller_location_snapshot.pickup_instructions}</span>}</div>
                     </div>
                     <dl className="buyer-order-receipt-payment">
                         <div><dt>Payment method</dt><dd>{order.payment_method?.replaceAll('_', ' ') ?? 'Not specified'}</dd></div>
                         <div><dt>Payment status</dt><dd>{order.payment_status?.replaceAll('_', ' ') ?? 'Status unavailable'}</dd></div>
                         <div><dt>Current order status</dt><dd>{statusLabel(order.display_status ?? order.status)}</dd></div>
                     </dl>
+                    {order.fulfillment && <section className="admin-order-investigation receipt-print-exclude">
+                        <h3>Direct fulfillment evidence</h3>
+                        <p><strong>Status:</strong> {statusLabel(order.fulfillment.status)}{order.fulfillment.has_open_complaint ? ' · Open buyer issue' : ''}</p>
+                        {order.fulfillment.seller_delivery_started_at && <p>Seller delivery started: {new Date(order.fulfillment.seller_delivery_started_at).toLocaleString()}</p>}
+                        {order.fulfillment.handed_over_at && <p>Handover: {new Date(order.fulfillment.handed_over_at).toLocaleString()} · by {order.fulfillment.handed_over_by?.name ?? 'Seller'}{order.fulfillment.recipient_name ? ` · received by ${order.fulfillment.recipient_name}` : ''}</p>}
+                        {order.fulfillment.proof_url && <PrivateFileViewer url={order.fulfillment.proof_url} fileName={`farmgate-seller-delivery-${order.order_reference}`} mimeType={order.fulfillment.proof_mime_type} title="Private seller delivery evidence" />}
+                        {order.fulfillment.proof_captured_at && <p>Photo time provided by seller: {new Date(order.fulfillment.proof_captured_at).toLocaleString()}{order.fulfillment.proof_recorded_at ? ` · submitted ${new Date(order.fulfillment.proof_recorded_at).toLocaleString()}` : ''}{order.fulfillment.proof_recorded_by?.name ? ` by ${order.fulfillment.proof_recorded_by.name}` : ''}</p>}
+                        {order.fulfillment.delivery_notes && <p>Seller note: {order.fulfillment.delivery_notes}</p>}
+                        {order.fulfillment.buyer_confirmed_at && <p>Buyer receipt confirmed: {new Date(order.fulfillment.buyer_confirmed_at).toLocaleString()} · {order.fulfillment.buyer_confirmed_by?.name ?? 'Buyer'}</p>}
+                        {order.seller_cash_collection && <p>Seller cash collection {order.seller_cash_collection.reference}: {money(order.seller_cash_collection.amount_cents / 100)} · collected {new Date(order.seller_cash_collection.collected_at).toLocaleString()} by {order.seller_cash_collection.recorded_by?.name ?? 'Seller'} · settlement {statusLabel(order.seller_cash_collection.settlement_status)}. This is not rider remittance or a seller payout.</p>}
+                        <p>Direct seller collections are recorded for audit visibility. No unapproved fee settlement or seller payout is inferred.</p>
+                    </section>}
                     <table className="buyer-order-receipt-items">
                         <thead><tr><th scope="col">Livestock</th><th scope="col">Unit price</th><th scope="col">Line total</th></tr></thead>
                         <tbody>{order.items.map((item) => <tr key={item.id}>

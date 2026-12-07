@@ -7,8 +7,8 @@ use App\Enums\Role;
 use App\Http\Controllers\Controller;
 use App\Models\Complaint;
 use App\Models\Order;
+use App\Services\ManualRefundService;
 use App\Services\OrderCaseWorkflowService;
-use App\Services\PayMongoRefundService;
 use App\Rules\ValidFarmgateImage;
 use App\Services\ImageUploadService;
 use App\Support\FarmgateImage;
@@ -88,7 +88,6 @@ class ComplaintController extends Controller
         $cases->getCollection()->each(function (Complaint $case) use ($workflow): void {
             $case->setAttribute('evidence_media', $workflow->mediaPayload($case->media));
             $workflow->attachPayoutEvidenceUrl($case);
-            $case->setAttribute('has_provider_refund', filled($case->paymongo_refund_id));
             foreach ($case->messages as $message) {
                 $message->setAttribute('media_files', $workflow->mediaPayload($message->media));
                 $message->makeHidden('media');
@@ -134,56 +133,23 @@ class ComplaintController extends Controller
         return response()->json(['complaint' => $updated]);
     }
 
-    public function approveRefund(Request $request, Complaint $complaint, PayMongoRefundService $refunds, OrderCaseWorkflowService $workflow): JsonResponse
+    public function approveRefund(Request $request, Complaint $complaint, ManualRefundService $refunds): JsonResponse
     {
         abort_unless($request->user()?->role === Role::ADMIN, 403);
         $data = $request->validate(['amount' => ['required', 'numeric', 'gt:0', 'max:9999999999']]);
-        $order = $complaint->order;
-
-        if ($order->payment_method === 'COD') {
-            $updated = DB::transaction(function () use ($complaint, $request, $data, $workflow): Complaint {
-                $lockedOrder = Order::query()->lockForUpdate()->findOrFail($complaint->order_id);
-                $locked = Complaint::query()->lockForUpdate()->findOrFail($complaint->id);
-                abort_unless($locked->case_type === 'RETURN_REFUND' && $locked->refund_status === 'REQUESTED', 409, 'This refund request has already been processed.');
-                abort_if((float) $data['amount'] > (float) $lockedOrder->total_amount, 422, 'The approved amount cannot exceed the order total.');
-                $from = $locked->status->value;
-                $locked->forceFill([
-                    'approved_by' => $request->user()->id,
-                    'approved_refund_amount' => number_format((float) $data['amount'], 2, '.', ''),
-                    'refund_approved_at' => now(),
-                    'refund_status' => $locked->return_method === 'RETURN_AND_REFUND' ? 'AWAITING_RETURN' : 'MANUAL_ACTION_REQUIRED',
-                    'status' => ComplaintStatus::UNDER_REVIEW,
-                ])->save();
-                $locked->statusHistory()->create([
-                    'changed_by' => $request->user()->id,
-                    'from_status' => $from,
-                    'to_status' => ComplaintStatus::UNDER_REVIEW->value,
-                    'reason' => 'Admin approved the COD reimbursement for manual payout.',
-                ]);
-                $workflow->activity($locked, $request->user()->id, 'COD_REIMBURSEMENT_APPROVED', 'Admin approved a PHP '.number_format((float) $data['amount'], 2).' manual COD reimbursement.');
-
-                return $locked->fresh(['order']);
-            });
-            $workflow->notifyParticipants($updated, $updated->refund_status === 'AWAITING_RETURN'
-                ? 'Admin approved the return/refund request. The manual COD reimbursement will follow after the return is received.'
-                : 'Admin approved a COD reimbursement; it will be recorded after the manual payout is made.');
-
-            return response()->json(['complaint' => $updated]);
-        }
-
         $updated = $refunds->approve($complaint, $request->user()->id, (float) $data['amount']);
 
         return response()->json(['complaint' => $updated]);
     }
 
-    public function markReturnReceived(Request $request, Complaint $complaint, PayMongoRefundService $refunds): JsonResponse
+    public function markReturnReceived(Request $request, Complaint $complaint, ManualRefundService $refunds): JsonResponse
     {
         abort_unless($request->user()?->role === Role::ADMIN, 403);
 
         return response()->json(['complaint' => $refunds->markReturnReceived($complaint, $request->user()->id)]);
     }
 
-    public function recordManualPayout(Request $request, Complaint $complaint, PayMongoRefundService $refunds): JsonResponse
+    public function recordManualRefund(Request $request, Complaint $complaint, ManualRefundService $refunds): JsonResponse
     {
         abort_unless($request->user()?->role === Role::ADMIN, 403);
         $data = $request->validate([
@@ -206,7 +172,7 @@ class ComplaintController extends Controller
         }
 
         try {
-            $updated = $refunds->recordManualPayout($complaint, $request->user()->id, (string) ($data['payout_reference'] ?? 'Evidence attached'), $path);
+            $updated = $refunds->recordManualRefund($complaint, $request->user()->id, (string) ($data['payout_reference'] ?? 'Evidence attached'), $path);
         } catch (\Throwable $exception) {
             if ($path !== null) {
                 app(ImageUploadService::class)->deleteEvidence($path, 'case_media');
@@ -215,14 +181,6 @@ class ComplaintController extends Controller
         }
 
         return response()->json(['complaint' => $updated]);
-    }
-
-    public function syncRefund(Request $request, Complaint $complaint, PayMongoRefundService $refunds): JsonResponse
-    {
-        abort_unless($request->user()?->role === Role::ADMIN, 403);
-        $data = $request->validate(['paymongo_refund_id' => ['nullable', 'string', 'max:120']]);
-
-        return response()->json(['complaint' => $refunds->sync($complaint, $data['paymongo_refund_id'] ?? null)]);
     }
 
     public function payoutEvidence(Request $request, Complaint $complaint, OrderCaseWorkflowService $workflow): StreamedResponse|Response

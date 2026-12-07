@@ -10,6 +10,7 @@ use App\Models\Complaint;
 use App\Models\ComplaintMedia;
 use App\Models\ComplaintMessage;
 use App\Models\Order;
+use App\Models\OrderFulfillment;
 use App\Models\OrderStatusHistory;
 use App\Services\OrderCaseWorkflowService;
 use App\Rules\ValidFarmgateImage;
@@ -155,7 +156,18 @@ class ComplaintController extends Controller
     private function openCase(Request $request, Order $order, string $caseType, OrderCaseWorkflowService $workflow): JsonResponse
     {
         abort_unless($request->user()?->role === Role::BUYER && $order->buyer_id === $request->user()->id, 403);
-        abort_unless($order->status === OrderStatus::COMPLETED, 422, 'Only completed orders can have a complaint.');
+        $directFulfillmentAwaitingReceipt = in_array($order->delivery_method, ['SELF_PICKUP', 'SELLER_DELIVERY'], true)
+            && $order->status === OrderStatus::FULFILLING
+            && OrderFulfillment::query()
+                ->where('order_id', $order->id)
+                ->where('status', 'AWAITING_BUYER_CONFIRMATION')
+                ->whereNotNull('handed_over_at')
+                ->exists();
+        abort_unless(
+            $order->status === OrderStatus::COMPLETED || $directFulfillmentAwaitingReceipt,
+            422,
+            'A complaint can be opened after receipt, or while a direct order is awaiting your receipt confirmation.',
+        );
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:120'],
             'other_reason' => ['nullable', 'string', 'max:500', 'required_if:reason,Other'],

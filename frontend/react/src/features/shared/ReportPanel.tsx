@@ -7,7 +7,7 @@ import { LoadingSkeleton } from '../../shared/components/LoadingSkeleton';
 import { TabNav } from '../../shared/components/TabNav';
 import type { ChatReportContext } from './AIChatPage';
 import { useDebouncedValue } from '../../shared/hooks/useDebouncedValue';
-import { formatCsvDateTime, formatCsvStatus, type CsvColumn } from '../../lib/csvExport';
+import { downloadCsv, formatCsvDateTime, formatCsvStatus, type CsvColumn } from '../../lib/csvExport';
 import { FarmgateDetailDialog } from './FarmgateDetailDialog';
 import { ViewDetailsAction } from '../../shared/components/Button';
 
@@ -641,6 +641,9 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
         return columns[reportType] ?? [];
     }
 
+    const invalidDateRange = Boolean(reportFrom && reportTo && reportTo < reportFrom);
+    const invalidAmountRange = amountMin !== '' && amountMax !== '' && Number(amountMin) > Number(amountMax);
+
     function reportFilters(search = reportSearch): Record<string, string | number | undefined> {
         return {
             ...activeFilters(search),
@@ -649,6 +652,24 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
             per_page: 100,
         };
     }
+
+    const refreshReport = React.useCallback(() => setReportRevision((revision) => revision + 1), []);
+    const exportSalesCsv = React.useCallback(async () => {
+        if (role !== 'SELLER' || reportType !== 'sales' || reportLoading || invalidDateRange || invalidAmountRange) return;
+        setExporting(true);
+        try {
+            const filters = reportFilters();
+            const { rows } = await fetchAllReportRows(filters);
+            downloadCsv(`farmgate-sales-${reportFrom || 'all'}-to-${reportTo || 'all'}.csv`, rows, exportColumns());
+        } catch (requestError: unknown) {
+            const message = requestError instanceof Error && 'userMessage' in requestError && typeof requestError.userMessage === 'string'
+                ? requestError.userMessage
+                : 'The sales CSV could not be prepared. Please try again.';
+            onError(message);
+        } finally {
+            setExporting(false);
+        }
+    }, [amountMax, amountMin, invalidAmountRange, invalidDateRange, onError, orderStatus, paymentMethod, paymentStatus, reportDirection, reportFrom, reportLoading, reportSearch, reportSort, reportStatus, reportTo, reportType, role, userRole, accountStatus, complaintType, resolutionStatus]);
 
     async function fetchAllReportRows(filters: Record<string, string | number | undefined>) {
         const firstPage = await api.get<ReportResponse>(`/api/reports/${reportType}`, { params: { ...filters, page: 1 } });
@@ -856,9 +877,6 @@ export function ReportPanel({ role, onError, onAnalyze, title, hideTypeSelector 
         setReportDirection('desc');
         setPage(1);
     }
-
-    const invalidDateRange = Boolean(reportFrom && reportTo && reportTo < reportFrom);
-    const invalidAmountRange = amountMin !== '' && amountMax !== '' && Number(amountMin) > Number(amountMax);
 
     const reportStart = reportTotal > 0 ? (page - 1) * 15 + 1 : 0;
     const reportEnd = Math.min(page * 15, reportTotal);

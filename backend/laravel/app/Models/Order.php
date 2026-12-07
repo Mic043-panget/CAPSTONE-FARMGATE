@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LogicException;
 
@@ -16,7 +17,13 @@ class Order extends Model
 {
     use HasFactory, \Illuminate\Database\Eloquent\SoftDeletes;
 
-    protected $fillable = ['buyer_id', 'seller_id', 'status', 'stock_reserved_at', 'delivery_method', 'payment_method', 'payment_status', 'paymongo_checkout_session_id', 'paid_at', 'shipping_address', 'seller_location_snapshot', 'delivery_distance_method', 'subtotal_amount', 'delivery_fee', 'platform_fee', 'order_processing_fee', 'transaction_fee', 'payment_processing_fee', 'buyer_service_fee', 'seller_fee', 'discount_amount', 'delivery_distance_km', 'delivery_base_fee_snapshot', 'delivery_rate_per_km_snapshot', 'platform_fee_rate_snapshot', 'total_amount'];
+    protected $fillable = ['buyer_id', 'seller_id', 'status', 'stock_reserved_at', 'delivery_method', 'payment_method', 'payment_status', 'paid_at', 'payment_qr_path_snapshot', 'payment_qr_mime_type_snapshot', 'shipping_address', 'seller_location_snapshot', 'delivery_distance_method', 'subtotal_amount', 'delivery_fee', 'platform_fee', 'order_processing_fee', 'transaction_fee', 'payment_processing_fee', 'buyer_service_fee', 'seller_fee', 'discount_amount', 'delivery_distance_km', 'delivery_base_fee_snapshot', 'delivery_rate_per_km_snapshot', 'platform_fee_rate_snapshot', 'total_amount'];
+
+    protected $hidden = [
+        'paymongo_checkout_session_id',
+        'payment_qr_path_snapshot',
+        'payment_qr_mime_type_snapshot',
+    ];
 
     protected static function booted(): void
     {
@@ -32,6 +39,34 @@ class Order extends Model
         static::updating(function (Order $order): void {
             if ($order->isDirty(['order_reference', 'payment_reference'])) {
                 throw new LogicException('Order and payment references cannot be changed after creation.');
+            }
+        });
+
+        static::updated(function (Order $order): void {
+            if (! $order->wasChanged(['status', 'payment_status'])
+                || $order->status !== OrderStatus::COMPLETED
+                || $order->payment_status !== 'PAID') {
+                return;
+            }
+
+            $referral = DB::table('seller_referrals')
+                ->join('seller_referral_codes', 'seller_referral_codes.id', '=', 'seller_referrals.referral_code_id')
+                ->where('referred_user_id', $order->buyer_id)
+                ->where('seller_referral_codes.rewards_enabled', true)
+                ->whereNull('qualifying_order_id')
+                ->lockForUpdate()
+                ->select('seller_referrals.id')
+                ->first();
+            if ($referral) {
+                DB::table('seller_referrals')
+                    ->where('id', $referral->id)
+                    ->whereNull('qualifying_order_id')
+                    ->update([
+                        'qualifying_order_id' => $order->id,
+                        'reward_status' => 'QUALIFIED',
+                        'qualified_at' => now(),
+                        'updated_at' => now(),
+                    ]);
             }
         });
     }
@@ -88,6 +123,26 @@ class Order extends Model
     public function delivery(): HasOne
     {
         return $this->hasOne(Delivery::class);
+    }
+
+    public function fulfillment(): HasOne
+    {
+        return $this->hasOne(OrderFulfillment::class);
+    }
+
+    public function latestPaymentProof(): HasOne
+    {
+        return $this->hasOne(OrderPaymentProof::class)->latestOfMany();
+    }
+
+    public function paymentProofs(): HasMany
+    {
+        return $this->hasMany(OrderPaymentProof::class);
+    }
+
+    public function sellerCashCollection(): HasOne
+    {
+        return $this->hasOne(SellerCashCollection::class);
     }
 
     public function codCollection(): HasOne

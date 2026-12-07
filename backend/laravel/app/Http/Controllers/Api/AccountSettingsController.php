@@ -12,6 +12,7 @@ class AccountSettingsController extends Controller
         'order_notifications' => true,
         'chat_notifications' => true,
         'event_notifications' => true,
+        'shop_announcement_notifications' => false,
         'allow_direct_messages' => true,
     ];
 
@@ -26,6 +27,7 @@ class AccountSettingsController extends Controller
             'order_notifications' => ['sometimes', 'boolean'],
             'chat_notifications' => ['sometimes', 'boolean'],
             'event_notifications' => ['sometimes', 'boolean'],
+            'shop_announcement_notifications' => ['sometimes', 'boolean'],
             'allow_direct_messages' => ['sometimes', 'boolean'],
             'mark_reviewed' => ['sometimes', 'boolean'],
         ]);

@@ -36,7 +36,6 @@ type Complaint = {
     return_method?: string | null;
     payout_reference?: string | null;
     payout_evidence_url?: string | null;
-    has_provider_refund?: boolean;
     requested_items?: { name: string; quantity: number; requested_amount: number }[];
     seller_response_deadline?: string | null;
     escalated_at?: string | null;
@@ -90,7 +89,6 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
     const [refundAmount, setRefundAmount] = React.useState<Record<number, string>>({});
     const [replies, setReplies] = React.useState<Record<number, string>>({});
     const [payoutReference, setPayoutReference] = React.useState<Record<number, string>>({});
-    const [providerRefundId, setProviderRefundId] = React.useState<Record<number, string>>({});
     const [decisionErrors, setDecisionErrors] = React.useState<Record<number, string>>({});
     const [caseType, setCaseType] = React.useState('');
     const [status, setStatus] = React.useState('');
@@ -207,24 +205,24 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
     async function approveRefund(item: Complaint) {
         const amount = Number(refundAmount[item.id]);
         if (!Number.isFinite(amount) || amount <= 0) { onError('Enter a valid approved refund amount.'); return; }
-        if (!await confirmAction({ title: `Approve PHP ${amount.toFixed(2)} for ${item.case_reference}?`, text: 'The amount will be sent to PayMongo for paid online orders, or queued as a manual COD reimbursement.', confirmText: 'Approve refund' })) return;
+        if (!await confirmAction({ title: `Approve PHP ${amount.toFixed(2)} for ${item.case_reference}?`, text: 'This authorizes an external refund after review. Farmgate does not send the money; an administrator must record the completed transfer separately.', confirmText: 'Approve refund' })) return;
         setBusy(item.id);
         try {
             await initializeCsrf();
             await api.post(`/api/admin/complaints/${item.id}/refund-approval`, { amount });
-            showSuccess('Refund decision recorded. Provider confirmation is still required for PayMongo.');
+            showSuccess('Refund approved for manual external processing.');
             load();
         } catch (requestError: any) { onError(requestError.userMessage ?? requestError.response?.data?.message ?? 'The refund could not be approved.'); }
         finally { setBusy(null); }
     }
 
-    async function caseAction(item: Complaint, action: 'return-received' | 'manual-payout' | 'refund-sync') {
+    async function caseAction(item: Complaint, action: 'return-received' | 'manual-payout') {
         const body = action === 'manual-payout'
             ? { payout_reference: payoutReference[item.id] }
-            : action === 'refund-sync' ? { paymongo_refund_id: providerRefundId[item.id] || undefined } : {};
+            : {};
         if (action === 'manual-payout' && !payoutReference[item.id]?.trim()) { onError('Enter the manual payout reference before marking it paid.'); return; }
         const confirmation = action === 'manual-payout'
-            ? { title: `Record the manual COD reimbursement for ${item.case_reference}?`, text: 'This records a reimbursement paid outside PayMongo. Ensure the payout reference is correct.', confirmText: 'Record reimbursement' }
+            ? { title: `Record the external reimbursement for ${item.case_reference}?`, text: 'This records an externally completed transfer. Confirm the buyer received the approved amount and the reference is correct.', confirmText: 'Record reimbursement' }
             : action === 'return-received'
                 ? { title: `Confirm the returned livestock for ${item.case_reference} was received?`, text: 'This updates the return workflow.', confirmText: 'Confirm receipt' }
                 : null;
@@ -233,7 +231,7 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
         try {
             await initializeCsrf();
             await api.post(`/api/admin/complaints/${item.id}/${action}`, body);
-            showSuccess(action === 'refund-sync' ? 'PayMongo refund status refreshed.' : action === 'return-received' ? 'Return receipt recorded.' : 'Manual COD payout recorded.');
+            showSuccess(action === 'return-received' ? 'Return receipt recorded.' : 'Manual reimbursement recorded.');
             load();
         } catch (requestError: any) { onError(requestError.userMessage ?? requestError.response?.data?.message ?? 'The case action failed.'); }
         finally { setBusy(null); }
@@ -293,10 +291,10 @@ export function ComplaintQueue({ onError, initialCaseId, onInitialCaseHandled }:
                     <section className="complaint-case-section complaint-case-history"><h4>Decision history</h4>{item.status_history?.length ? <ol>{item.status_history.map((entry, index) => <li key={`${entry.to_status}-${entry.created_at}-${index}`}><strong>{entry.from_status ? entry.from_status.replaceAll('_', ' ') : 'Case created'} → {entry.to_status.replaceAll('_', ' ')}</strong><span>{entry.actor?.name ?? 'Unknown admin'} · {new Date(entry.created_at).toLocaleString()}</span><p>{entry.reason ?? 'No reason recorded.'}</p></li>)}</ol> : <p className="complaint-muted">No status changes recorded.</p>}</section>
                     <section className="complaint-case-section complaint-admin-decision"><h4>Admin decision</h4>
                         <div className="complaint-decision-actions"><strong>Case status</strong><p>Review the case or record a final decision. A reason is required.</p><label htmlFor={`case-reason-${item.id}`}>Decision reason <span>(required)</span><textarea id={`case-reason-${item.id}`} value={reason[item.id] ?? ''} onChange={(event) => { setReason((current) => ({ ...current, [item.id]: event.target.value })); setDecisionErrors((current) => ({ ...current, [item.id]: '' })); }} aria-describedby={decisionErrors[item.id] ? `case-reason-error-${item.id}` : undefined} aria-invalid={Boolean(decisionErrors[item.id])} /></label>{decisionErrors[item.id] && <small id={`case-reason-error-${item.id}`} className="complaint-field-error" role="alert">{decisionErrors[item.id]}</small>}<div className="complaint-action-buttons"><button type="button" disabled={busy !== null || item.status === 'UNDER_REVIEW'} onClick={() => void updateStatus(item, 'UNDER_REVIEW')}>Review</button><button type="button" disabled={busy !== null || item.status === 'RESOLVED'} onClick={() => void updateStatus(item, 'RESOLVED')}>Resolve</button><button className="complaint-reject-button" type="button" disabled={busy !== null || item.status === 'REJECTED'} onClick={() => void updateStatus(item, 'REJECTED')}>Reject</button></div></div>
-                        {item.case_type === 'RETURN_REFUND' && <div className="complaint-financial-actions"><strong>Refund / reimbursement</strong>{item.order?.payment_method === 'COD' && <p className="complaint-cod-note">COD case: reimbursement is handled manually outside PayMongo.</p>}{item.refund_status === 'REQUESTED' && <><label htmlFor={`refund-amount-${item.id}`}>Approved refund amount (PHP)<input id={`refund-amount-${item.id}`} type="number" min="0.01" max={item.order?.total_amount ?? undefined} step="0.01" value={refundAmount[item.id] ?? ''} onChange={(event) => setRefundAmount((current) => ({ ...current, [item.id]: event.target.value }))} /></label><button type="button" disabled={busy !== null} onClick={() => void approveRefund(item)}>{item.order?.payment_method === 'COD' ? 'Approve manual reimbursement' : 'Approve refund'}</button></>}
+                        {item.case_type === 'RETURN_REFUND' && <div className="complaint-financial-actions"><strong>Refund / reimbursement</strong><p className="complaint-cod-note">Farmgate does not send refunds. An administrator must record the reimbursement only after the external transfer is complete.</p>{item.refund_status === 'REQUESTED' && <><label htmlFor={`refund-amount-${item.id}`}>Approved refund amount (PHP)<input id={`refund-amount-${item.id}`} type="number" min="0.01" max={item.order?.total_amount ?? undefined} step="0.01" value={refundAmount[item.id] ?? ''} onChange={(event) => setRefundAmount((current) => ({ ...current, [item.id]: event.target.value }))} /></label><button type="button" disabled={busy !== null} onClick={() => void approveRefund(item)}>Approve for manual processing</button></>}
                             {item.refund_status === 'AWAITING_RETURN' && <button type="button" disabled={busy !== null} onClick={() => void caseAction(item, 'return-received')}>Confirm returned livestock received</button>}
-                            {item.refund_status === 'MANUAL_ACTION_REQUIRED' && <><p>Manual reimbursement state: <strong>Action required</strong></p><label htmlFor={`payout-reference-${item.id}`}>Manual payout reference<input id={`payout-reference-${item.id}`} value={payoutReference[item.id] ?? ''} onChange={(event) => setPayoutReference((current) => ({ ...current, [item.id]: event.target.value }))} /></label><button type="button" disabled={busy !== null} onClick={() => void caseAction(item, 'manual-payout')}>{busy === item.id ? 'Recording…' : 'Record manual reimbursement as paid'}</button></>}
-                            {(item.refund_status === 'PENDING_PROVIDER' || item.refund_status === 'FAILED' || item.refund_status === 'ACTION_REQUIRED' && item.order?.payment_method !== 'COD') && <><p>PayMongo refund state: <strong>{item.refund_status.replaceAll('_', ' ')}</strong></p>{item.refund_status === 'ACTION_REQUIRED' && !item.has_provider_refund && <label htmlFor={`provider-refund-${item.id}`}>PayMongo refund ID for reconciliation<input id={`provider-refund-${item.id}`} value={providerRefundId[item.id] ?? ''} onChange={(event) => setProviderRefundId((current) => ({ ...current, [item.id]: event.target.value }))} /></label>}<button type="button" disabled={busy !== null} onClick={() => void caseAction(item, 'refund-sync')}>{item.refund_status === 'ACTION_REQUIRED' ? 'Reconcile PayMongo refund' : item.refund_status === 'FAILED' ? 'Recheck failed PayMongo refund' : 'Refresh PayMongo refund status'}</button>{item.refund_status === 'ACTION_REQUIRED' && <small>Farmgate verifies the payment and amount; do not submit another refund.</small>}</>}
+                            {item.refund_status === 'MANUAL_ACTION_REQUIRED' && <><p>Manual reimbursement state: <strong>Action required</strong></p><label htmlFor={`payout-reference-${item.id}`}>External payout reference<input id={`payout-reference-${item.id}`} value={payoutReference[item.id] ?? ''} onChange={(event) => setPayoutReference((current) => ({ ...current, [item.id]: event.target.value }))} /></label><button type="button" disabled={busy !== null} onClick={() => void caseAction(item, 'manual-payout')}>{busy === item.id ? 'Recording…' : 'Record reimbursement as paid'}</button></>}
+                            {['PENDING_PROVIDER', 'FAILED', 'ACTION_REQUIRED'].includes(item.refund_status) && <p role="status">This is a historical payment-processor refund state. No automated reconciliation is available; review the original transaction and handle any required transfer manually.</p>}
                         </div>}
                     </section>
                 </div>

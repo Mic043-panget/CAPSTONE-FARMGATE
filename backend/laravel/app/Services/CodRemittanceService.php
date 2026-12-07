@@ -28,7 +28,6 @@ class CodRemittanceService
 {
     public function __construct(
         private readonly SystemSettingsService $settings,
-        private readonly PaymentProviderReadinessService $providers,
         private readonly OrderWorkflowService $orders,
     ) {}
 
@@ -119,14 +118,7 @@ class CodRemittanceService
 
         return DB::transaction(function () use ($rider, $methodType, $receivingMethod, $receiverName, $transactionReference, $evidencePath, $evidenceSha256, $evidenceMimeType, $referenceHash): CodRemittance {
             abort_unless($rider->role === Role::RIDER, 403);
-            abort_unless(in_array($methodType, ['CASH_HANDOVER', 'BANK_TRANSFER', 'BANK_QR', 'PAYMONGO_QR'], true), 422);
-            if ($methodType === 'PAYMONGO_QR') {
-                abort_unless(
-                    $this->providers->paymongo()['qr_receiving_ready'],
-                    503,
-                    'PayMongo QR remittance is unavailable until provider configuration is ready.',
-                );
-            }
+            abort_unless(in_array($methodType, ['CASH_HANDOVER', 'BANK_TRANSFER', 'BANK_QR'], true), 422);
             if ($methodType === 'CASH_HANDOVER') {
                 abort_if(blank($receiverName), 422, 'Enter the name of the authorized Farmgate receiver.');
                 abort_unless($receivingMethod === null, 422, 'Cash handover does not use a bank receiving method.');
@@ -311,6 +303,7 @@ class CodRemittanceService
         return DB::transaction(function () use ($order, $admin, $amountCents, $reason): SellerPayout {
             $locked = Order::query()->lockForUpdate()->findOrFail($order->id);
             abort_unless($admin->role === Role::ADMIN, 403);
+            abort_unless($locked->delivery_method === 'STANDARD_DELIVERY', 422, 'Direct seller cash collections are not rider-remitted payouts.');
             abort_unless($this->settings->getBoolean('manual_seller_payouts_enabled'), 503, 'Manual seller payouts are disabled until an administrator records the approved payout policy and verifies the payout destination.');
             abort_unless($locked->payment_method === 'COD', 422, 'Only rider-reconciled COD payouts are available in this workflow.');
             abort_unless($locked->payment_status === 'PAID', 409, 'The COD payment must be reconciled before payout.');
@@ -319,12 +312,13 @@ class CodRemittanceService
             abort_if(SellerPayout::query()->where('order_id', $locked->id)->exists(), 409, 'A payout record already exists for this order.');
             $subtotalCents = self::toCents($locked->subtotal_amount);
             $sellerFeeCents = self::toCents($locked->seller_fee ?? '0');
-            abort_if($sellerFeeCents > $subtotalCents, 409, 'The recorded seller fee exceeds the merchandise subtotal.');
-            $expectedPayoutCents = $subtotalCents - $sellerFeeCents;
+            $discountCents = self::toCents($locked->discount_amount ?? '0');
+            abort_if($sellerFeeCents > $subtotalCents || $discountCents > $subtotalCents - $sellerFeeCents, 409, 'The recorded seller fee and discount exceed the merchandise subtotal.');
+            $expectedPayoutCents = $subtotalCents - $sellerFeeCents - $discountCents;
             abort_unless(
                 $expectedPayoutCents > 0 && $amountCents === $expectedPayoutCents,
                 422,
-                'Payout must equal the merchandise subtotal minus the seller fee recorded for this order.',
+                'Payout must equal the merchandise subtotal minus the recorded seller fee and seller-funded discount.',
             );
             $destination = SellerPayoutDestination::query()
                 ->where('seller_id', $locked->seller_id)
@@ -486,8 +480,9 @@ class CodRemittanceService
     {
         $subtotalCents = self::toCents($order->subtotal_amount);
         $sellerFeeCents = self::toCents($order->seller_fee ?? '0');
-        abort_if($sellerFeeCents > $subtotalCents, 409, 'The recorded seller fee exceeds the merchandise subtotal.');
-        $amountCents = $subtotalCents - $sellerFeeCents;
+        $discountCents = self::toCents($order->discount_amount ?? '0');
+        abort_if($sellerFeeCents > $subtotalCents || $discountCents > $subtotalCents - $sellerFeeCents, 409, 'The recorded seller fee and discount exceed the merchandise subtotal.');
+        $amountCents = $subtotalCents - $sellerFeeCents - $discountCents;
         abort_if($amountCents < 1, 409, 'The recorded seller proceeds are not positive.');
         if (SellerPayout::query()->where('order_id', $order->id)->exists()) {
             return;

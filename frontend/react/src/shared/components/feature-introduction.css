@@ -1,0 +1,212 @@
+.farmgate-feature-guide-trigger {
+    align-items: center;
+    background: #fff;
+    border: 1px solid #dce5d9;
+    border-radius: 50%;
+    color: #28573d;
+    cursor: pointer;
+    display: inline-flex;
+    height: 2rem;
+    justify-content: center;
+    margin-left: .45rem;
+    padding: 0;
+    vertical-align: middle;
+    width: 2rem;
+}
+
+.farmgate-feature-guide-trigger svg { height: 1.1rem; width: 1.1rem; }
+.farmgate-feature-guide-trigger:hover { background: #edf2e8; }
+.farmgate-feature-guide-trigger:focus-visible { outline: 3px solid #d38655; outline-offset: 2px; }
+
+.farmgate-feature-introduction-backdrop {
+    align-items: center;
+    background: rgb(18 38 29 / 54%);
+    display: flex;
+    inset: 0;
+    justify-content: center;
+    padding: 1rem;
+    position: fixed;
+    z-index: 12000;
+}
+
+.farmgate-feature-introduction-dialog {
+    --feature-primary: #28573d;
+    --feature-accent: #83a576;
+    --feature-surface: #fff;
+    --feature-background: #edf2e8;
+    --feature-text: #233a2c;
+    --feature-muted: #637367;
+    background: var(--feature-surface);
+    border: 1px solid rgb(255 255 255 / 84%);
+    border-radius: 1.5rem;
+    box-shadow: 0 24px 80px rgb(18 38 29 / 24%);
+    color: var(--feature-text);
+    isolation: isolate;
+    max-height: min(94dvh, 700px);
+    overflow: auto;
+    padding: 1.1rem 1.35rem 1.3rem;
+    position: relative;
+    text-align: center;
+    transform-origin: center;
+    width: min(420px, 100%);
+    animation: farmgate-feature-dialog-in .3s cubic-bezier(.2,.8,.2,1) both;
+}
+
+.farmgate-feature-introduction-close {
+    align-items: center;
+    background: rgb(255 255 255 / 84%);
+    border: 1px solid #e4eae0;
+    border-radius: 50%;
+    color: var(--feature-muted);
+    cursor: pointer;
+    display: inline-flex;
+    height: 2.2rem;
+    justify-content: center;
+    padding: 0;
+    position: absolute;
+    right: .8rem;
+    top: .8rem;
+    width: 2.2rem;
+    z-index: 2;
+}
+
+.farmgate-feature-introduction-close svg { height: 1rem; width: 1rem; }
+.farmgate-feature-introduction-close:focus-visible,
+.farmgate-feature-introduction-acknowledge:focus-visible,
+.farmgate-feature-guides-actions button:focus-visible { outline: 3px solid #d38655; outline-offset: 2px; }
+
+.farmgate-feature-art {
+    align-items: center;
+    background: linear-gradient(145deg, #f3f7ef, #eaf1e4);
+    border-radius: 1.2rem;
+    display: flex;
+    height: 210px;
+    justify-content: center;
+    margin: .2rem auto 1rem;
+    max-width: 310px;
+    overflow: hidden;
+    position: relative;
+}
+
+.farmgate-feature-art-glow {
+    animation: farmgate-feature-glow 8s ease-in-out infinite alternate;
+    background: radial-gradient(ellipse, rgb(131 165 118 / 28%), transparent 68%);
+    inset: -20%;
+    pointer-events: none;
+    position: absolute;
+}
+
+.farmgate-feature-art-illustration { height: 100%; max-width: 100%; position: relative; width: 100%; }
+.farmgate-feature-art-sway { transform-origin: 50% 50%; animation: farmgate-feature-sway 6s ease-in-out infinite; }
+.farmgate-feature-art-float { animation: farmgate-feature-float 4s ease-in-out infinite; }
+
+.farmgate-feature-introduction-copy { margin: 0 auto; max-width: 340px; }
+.farmgate-feature-introduction-eyebrow { color: var(--feature-accent); font-size: .69rem; font-weight: 800; letter-spacing: .1em; margin: 0 0 .35rem; text-transform: uppercase; }
+.farmgate-feature-introduction-copy h2 { color: var(--feature-text); font: 600 1.55rem/1.2 Georgia, serif; margin: 0; }
+.farmgate-feature-introduction-copy > p:last-child { color: var(--feature-muted); font-size: .88rem; line-height: 1.55; margin: .65rem 0 0; }
+
+.farmgate-feature-introduction-acknowledge {
+    background: var(--feature-primary);
+    border: 1px solid var(--feature-primary);
+    border-radius: .85rem;
+    color: #fff;
+    cursor: pointer;
+    font: inherit;
+    font-size: .9rem;
+    font-weight: 750;
+    margin-top: 1.15rem;
+    min-height: 3rem;
+    padding: .7rem 1rem;
+    touch-action: manipulation;
+    width: 100%;
+}
+
+.farmgate-feature-introduction-acknowledge:hover { background: #1d472f; }
+.farmgate-feature-introduction-acknowledge:disabled { cursor: progress; opacity: .7; }
+.farmgate-feature-introduction-error { background: #fff2ef; border-radius: .65rem; color: #8c3328; font-size: .78rem; margin: .8rem 0 0; padding: .6rem; }
+.farmgate-feature-introduction-handle { display: none; }
+
+.farmgate-feature-guides-settings {
+    background: #fff;
+    border: 1px solid #e1e8de;
+    border-radius: 1rem;
+    color: #233a2c;
+    padding: 1rem;
+}
+
+.farmgate-feature-guides-settings > .eyebrow { color: #637367; font-size: .7rem; font-weight: 750; margin: 0 0 .25rem; }
+.farmgate-feature-guides-settings h2 { font: 600 1.2rem/1.3 Georgia, serif; margin: 0; }
+.farmgate-feature-guides-settings > p:not(.eyebrow) { color: #637367; font-size: .8rem; line-height: 1.5; margin: .4rem 0 .8rem; }
+.farmgate-feature-guides-toggle { align-items: center; border: 1px solid #e7ece4; border-radius: .75rem; display: flex; gap: 1rem; justify-content: space-between; padding: .75rem; }
+.farmgate-feature-guides-toggle span { display: grid; gap: .2rem; }
+.farmgate-feature-guides-toggle strong { font-size: .82rem; }
+.farmgate-feature-guides-toggle small { color: #637367; font-size: .72rem; line-height: 1.45; }
+.farmgate-feature-guides-toggle input { accent-color: #28573d; flex: 0 0 auto; height: 1.2rem; width: 1.2rem; }
+.farmgate-feature-guides-actions { align-items: flex-start; display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .75rem; }
+.farmgate-feature-guides-actions > button,
+.farmgate-feature-guides-actions summary { background: #f3f7ef; border: 1px solid #dce5d9; border-radius: 999px; color: #28573d; cursor: pointer; font: inherit; font-size: .76rem; font-weight: 700; padding: .55rem .8rem; }
+.farmgate-feature-guides-actions details { position: relative; }
+.farmgate-feature-guides-actions details ul { background: #fff; border: 1px solid #dce5d9; border-radius: .8rem; box-shadow: 0 12px 30px rgb(35 58 44 / 12%); left: 0; list-style: none; margin: .4rem 0 0; max-height: 55vh; overflow: auto; padding: .4rem; position: absolute; width: min(34rem, calc(100vw - 3rem)); z-index: 20; }
+.farmgate-feature-guides-actions li { align-items: center; border-bottom: 1px solid #eef1eb; display: flex; gap: .8rem; justify-content: space-between; padding: .6rem; }
+.farmgate-feature-guides-actions li:last-child { border-bottom: 0; }
+.farmgate-feature-guides-actions li > div { display: grid; gap: .2rem; min-width: 0; }
+.farmgate-feature-guides-actions li strong { font-size: .78rem; }
+.farmgate-feature-guides-actions li span { color: #637367; font-size: .7rem; line-height: 1.4; }
+.farmgate-feature-guides-actions li button { background: #28573d; border: 0; border-radius: .55rem; color: #fff; cursor: pointer; flex: 0 0 auto; font: inherit; font-size: .72rem; font-weight: 700; padding: .45rem .7rem; }
+.farmgate-feature-guides-notice,
+.farmgate-feature-guides-error { font-size: .76rem; margin: .7rem 0 0; }
+.farmgate-feature-guides-notice { color: #28573d; }
+.farmgate-feature-guides-error { color: #8c3328; }
+
+@keyframes farmgate-feature-float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-7px); }
+}
+
+@keyframes farmgate-feature-sway {
+    0%, 100% { transform: rotate(-3deg); }
+    50% { transform: rotate(3deg); }
+}
+
+@keyframes farmgate-feature-glow {
+    from { transform: translate(-2%, 1%) scale(.96); }
+    to { transform: translate(2%, -1%) scale(1.05); }
+}
+
+@keyframes farmgate-feature-dialog-in {
+    from { opacity: 0; transform: translateY(12px) scale(.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 640px) {
+    .farmgate-feature-introduction-backdrop { align-items: flex-end; padding: 0; }
+    .farmgate-feature-introduction-dialog {
+        border: 1px solid #e0e8dc;
+        border-bottom: 0;
+        border-radius: 1.4rem 1.4rem 0 0;
+        max-height: min(88dvh, 680px);
+        padding: .55rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
+        width: 100%;
+        animation-name: farmgate-feature-sheet-in;
+    }
+    .farmgate-feature-introduction-handle { background: #cbd7c7; border-radius: 999px; display: block; height: 4px; margin: .15rem auto .3rem; width: 2.5rem; }
+    .farmgate-feature-introduction-close { right: .8rem; top: .65rem; }
+    .farmgate-feature-art { height: 190px; margin-top: .25rem; }
+}
+
+@keyframes farmgate-feature-sheet-in {
+    from { opacity: .6; transform: translateY(32px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .farmgate-feature-introduction-dialog,
+    .farmgate-feature-art-glow,
+    .farmgate-feature-art-sway,
+    .farmgate-feature-art-float { animation: none; }
+}
+
+html.is-pwa .farmgate-feature-introduction-dialog,
+html.is-pwa .farmgate-feature-introduction-dialog * { -webkit-tap-highlight-color: transparent; }
+html.is-pwa .farmgate-feature-art,
+html.is-pwa .farmgate-feature-introduction-copy { -webkit-user-select: none; user-select: none; }

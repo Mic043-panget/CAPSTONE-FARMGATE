@@ -95,6 +95,7 @@ class DashboardTest extends TestCase
             ->assertJsonPath('summary.total_completed_sales', '500.00')
             ->assertJsonPath('summary.pending_orders', 2)
             ->assertJsonPath('summary.orders_needing_confirmation', 1)
+            ->assertJsonPath('summary.orders_to_prepare', 1)
             ->assertJsonPath('summary.active_listings', 1)
             ->assertJsonPath('summary.interested_buyers', 0);
 
@@ -255,7 +256,7 @@ class DashboardTest extends TestCase
             'status' => DeliveryStatus::DELIVERED,
         ]);
 
-        $today = now()->toDateString();
+        $today = now('Asia/Manila')->toDateString();
         $this->actingAs($rider)->getJson('/api/dashboard/rider?from='.$today.'&to='.$today.'&status=DELIVERED')
             ->assertOk()
             ->assertJsonPath('summary.delivered', 1)

@@ -10,6 +10,7 @@ use App\Models\Category;
 use App\Models\LivestockListing;
 use App\Models\Order;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -59,6 +60,27 @@ class AnalyticsDashboardTest extends TestCase
 
         $this->actingAs($buyer)->getJson('/api/analytics?from='.now()->subDays(5)->toDateString().'&to='.now()->toDateString())
             ->assertForbidden();
+    }
+
+    public function test_seller_analytics_uses_asia_manila_date_boundaries_and_daily_series(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-02-02 02:00:00', 'UTC'));
+        $seller = User::factory()->create(['role' => Role::SELLER]);
+        $buyer = User::factory()->create(['role' => Role::BUYER]);
+        $category = Category::create(['name' => 'Cattle', 'slug' => 'cattle']);
+        $listing = $this->listing($seller, $category, 'Calf');
+        $included = $this->completedOrder($seller, $buyer, $listing, 150, 1);
+        $included->forceFill(['created_at' => CarbonImmutable::parse('2026-02-01 16:30:00', 'UTC')])->save();
+        $excluded = $this->completedOrder($seller, $buyer, $listing, 350, 1);
+        $excluded->forceFill(['created_at' => CarbonImmutable::parse('2026-02-01 15:30:00', 'UTC')])->save();
+
+        $this->actingAs($seller)->getJson('/api/analytics?from=2026-02-02&to=2026-02-02')
+            ->assertOk()
+            ->assertJsonPath('range.from', '2026-02-02')
+            ->assertJsonPath('range.to', '2026-02-02')
+            ->assertJsonPath('summary.gross_sales', 150)
+            ->assertJsonPath('series.0.date', '2026-02-02')
+            ->assertJsonPath('series.0.revenue', 150);
     }
 
     public function test_product_sort_uses_sales_units_name_and_listing_date_with_consistent_categories(): void

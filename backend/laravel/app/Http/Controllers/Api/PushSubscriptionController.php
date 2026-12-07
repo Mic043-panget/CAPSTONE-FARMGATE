@@ -59,6 +59,13 @@ class PushSubscriptionController extends Controller
 
     public function destroy(Request $request): JsonResponse
     {
+        if ($request->boolean('all')) {
+            $request->validate(['all' => ['required', 'accepted']]);
+            $request->user()->pushSubscriptions()->delete();
+
+            return response()->json(['message' => 'Device notifications are disabled for this account.']);
+        }
+
         $data = $request->validate([
             'token' => ['required_without:endpoint', 'string', 'max:4096'],
             'endpoint' => ['required_without:token', 'string', 'url', 'max:2048', 'regex:/^https:\/\//i'],

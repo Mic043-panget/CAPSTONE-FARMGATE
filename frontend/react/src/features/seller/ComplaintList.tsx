@@ -38,13 +38,16 @@ function CaseMedia({ files }: { files?: Media[] }) {
     return <PrivateMediaList files={files} className="complaint-evidence" />;
 }
 
-export function ComplaintList({ onError, initialCaseReference, onInitialCaseHandled }: {
+export function ComplaintList({ onError, initialCaseReference, initialCaseType, onInitialCaseHandled, onInitialCaseTypeHandled }: {
     onError: (message: string) => void;
     initialCaseReference?: string | null;
+    initialCaseType?: 'COMPLAINT' | 'RETURN_REFUND' | null;
     onInitialCaseHandled?: () => void;
+    onInitialCaseTypeHandled?: () => void;
 }) {
     const [complaints, setComplaints] = React.useState<Complaint[]>([]);
     const [search, setSearch] = React.useState(initialCaseReference ?? '');
+    const [caseType, setCaseType] = React.useState(initialCaseType ?? '');
     const [page, setPage] = React.useState(1);
     const [total, setTotal] = React.useState(0);
     const [replies, setReplies] = React.useState<Record<number, string>>({});
@@ -61,7 +64,7 @@ export function ComplaintList({ onError, initialCaseReference, onInitialCaseHand
         const current = ++requestId.current;
         setLoading(true);
         setLoadError('');
-        api.get<{ complaints: { data: Complaint[]; total: number } }>('/api/seller/complaints', { params: { search: debouncedSearch || undefined, page } }).then((response) => {
+        api.get<{ complaints: { data: Complaint[]; total: number } }>('/api/seller/complaints', { params: { search: debouncedSearch || undefined, case_type: caseType || undefined, page } }).then((response) => {
             if (current !== requestId.current) return;
             setComplaints(response.data.complaints.data);
             setTotal(response.data.complaints.total);
@@ -80,7 +83,7 @@ export function ComplaintList({ onError, initialCaseReference, onInitialCaseHand
         }).finally(() => {
             if (current === requestId.current) setLoading(false);
         });
-    }, [debouncedSearch, initialCaseReference, onError, onInitialCaseHandled, page]);
+    }, [caseType, debouncedSearch, initialCaseReference, onError, onInitialCaseHandled, page]);
 
     React.useEffect(() => {
         if (initialCaseReference) {
@@ -88,6 +91,10 @@ export function ComplaintList({ onError, initialCaseReference, onInitialCaseHand
             setPage(1);
         }
     }, [initialCaseReference]);
+
+    React.useEffect(() => {
+        if (initialCaseType) onInitialCaseTypeHandled?.();
+    }, [initialCaseType, onInitialCaseTypeHandled]);
 
     React.useEffect(() => {
         if (search !== debouncedSearch) return undefined;
@@ -127,7 +134,14 @@ export function ComplaintList({ onError, initialCaseReference, onInitialCaseHand
             <div><p className="eyebrow">Seller response</p><h2 id="seller-complaints-title">Complaints and return requests</h2><p>You can respond or request information. Cases requiring a policy decision are handled by an admin.</p></div>
             <strong className="complaint-count" aria-live="polite">{total.toLocaleString()} matching {total === 1 ? 'case' : 'cases'}</strong>
         </header>
-        <div className="complaint-queue-tools seller-complaint-queue-tools"><label className="control-search"><span>Search cases</span><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Case reference, order, buyer, type, or reason" /></label></div>
+        <div className="complaint-queue-tools seller-complaint-queue-tools">
+            <label className="control-search"><span>Search cases</span><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Case reference, order, buyer, type, or reason" /></label>
+            <label className="control-filter">Case type<select value={caseType} onChange={(event) => { setCaseType(event.target.value as typeof caseType); setPage(1); }}>
+                <option value="">All cases</option>
+                <option value="COMPLAINT">Complaints</option>
+                <option value="RETURN_REFUND">Returns and refunds</option>
+            </select></label>
+        </div>
         {loading ? <LoadingSkeleton variant="list" count={3} label="Loading complaint cases" /> : loadError ? <p className="complaint-queue-state" role="alert">{loadError}</p> : complaints.map((complaint) => {
             const expanded = Boolean(expandedCases[complaint.id]);
             const deadline = complaint.seller_response_deadline ? new Date(complaint.seller_response_deadline) : null;

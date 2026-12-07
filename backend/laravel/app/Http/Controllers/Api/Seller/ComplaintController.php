@@ -18,6 +18,7 @@ class ComplaintController extends Controller
 
         $validated = $request->validate([
             'search' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'case_type' => ['sometimes', 'nullable', 'in:COMPLAINT,RETURN_REFUND'],
         ]);
         $query = Complaint::query()->with([
             'order:id,order_reference,status,total_amount',
@@ -28,6 +29,13 @@ class ComplaintController extends Controller
             'media',
         ])->where('respondent_id', $request->user()->id);
         $actionRequiredTotal = (clone $query)->where('status', ComplaintStatus::OPEN->value)->count();
+        $returnActionRequiredTotal = (clone $query)
+            ->where('case_type', 'RETURN_REFUND')
+            ->where('status', ComplaintStatus::OPEN->value)
+            ->count();
+        if (filled($validated['case_type'] ?? null)) {
+            $query->where('case_type', $validated['case_type']);
+        }
         if (filled($validated['search'] ?? null)) {
             $search = '%'.trim($validated['search']).'%';
             $typeSearch = mb_strtolower(preg_replace('/[^a-z]/i', '', trim($validated['search'])));
@@ -58,6 +66,7 @@ class ComplaintController extends Controller
 
         return response()->json([
             'action_required_total' => $actionRequiredTotal,
+            'return_action_required_total' => $returnActionRequiredTotal,
             'complaints' => $complaints,
         ]);
     }

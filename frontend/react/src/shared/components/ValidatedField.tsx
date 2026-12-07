@@ -24,6 +24,7 @@ export type ValidatedFieldProps = {
     max?: React.InputHTMLAttributes<HTMLInputElement>['max'];
     step?: React.InputHTMLAttributes<HTMLInputElement>['step'];
     className?: string;
+    leadingIcon?: React.ReactNode;
     'aria-describedby'?: string;
     inputRef?: React.Ref<ValidatedControl>;
     onBlur?: React.FocusEventHandler<ValidatedControl>;
@@ -53,6 +54,7 @@ export function ValidatedField({
     max,
     step,
     className,
+    leadingIcon,
     'aria-describedby': additionalDescribedBy,
     inputRef,
     onBlur,
@@ -111,6 +113,7 @@ export function ValidatedField({
         return <div className="validated-password-field">
             <label htmlFor={controlId}>{label}</label>
             <div className="validated-password-control">
+                {leadingIcon && <span className="validated-field-leading-icon" aria-hidden="true">{leadingIcon}</span>}
                 <input
                     {...commonProps}
                     ref={assignInputRef}
@@ -171,9 +174,7 @@ export function ValidatedField({
         </label>;
     }
 
-    return <label htmlFor={controlId}>
-        {label}
-        <input
+    const input = <input
             {...commonProps}
             ref={assignInputRef}
             type={type}
@@ -186,7 +187,16 @@ export function ValidatedField({
             max={max}
             step={step}
             readOnly={readOnly}
-        />
+        />;
+
+    return <label htmlFor={controlId}>
+        {label}
+        {leadingIcon
+            ? <span className="validated-field-control">
+                <span className="validated-field-leading-icon" aria-hidden="true">{leadingIcon}</span>
+                {input}
+            </span>
+            : input}
         {errorMessage}
     </label>;
 }

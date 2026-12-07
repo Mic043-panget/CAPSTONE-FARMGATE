@@ -8,7 +8,6 @@ use App\Models\CodReceivingMethod;
 use App\Models\CodReceivingMethodHistory;
 use App\Rules\ValidFarmgateImage;
 use App\Services\ImageUploadService;
-use App\Services\PaymentProviderReadinessService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -29,20 +28,14 @@ class CodReceivingMethodController extends Controller
         ]);
     }
 
-    public function riderIndex(Request $request, PaymentProviderReadinessService $providers): JsonResponse
+    public function riderIndex(Request $request): JsonResponse
     {
         abort_unless($request->user()?->role === Role::RIDER, 403);
-        $paymongoReady = $providers->paymongo()['qr_receiving_ready'];
 
         return response()->json([
             'methods' => CodReceivingMethod::query()
                 ->where('status', 'ACTIVE')
-                ->where(function ($query) use ($paymongoReady): void {
-                    $query->whereIn('method_type', ['BANK_TRANSFER', 'BANK_QR']);
-                    if ($paymongoReady) {
-                        $query->orWhere('method_type', 'PAYMONGO_QR');
-                    }
-                })
+                ->whereIn('method_type', ['BANK_TRANSFER', 'BANK_QR'])
                 ->orderBy('label')->get()
                 ->map(fn (CodReceivingMethod $method): array => [
                     'id' => $method->id,
@@ -62,7 +55,7 @@ class CodReceivingMethodController extends Controller
     {
         $this->admin($request);
         $data = $request->validate([
-            'method_type' => ['required', Rule::in(['BANK_TRANSFER', 'BANK_QR', 'PAYMONGO_QR'])],
+            'method_type' => ['required', Rule::in(['BANK_TRANSFER', 'BANK_QR'])],
             'label' => ['required', 'string', 'max:100'],
             'instructions' => ['required', 'string', 'max:1000'],
             'account_holder' => ['required', 'string', 'max:120'],
@@ -70,7 +63,7 @@ class CodReceivingMethodController extends Controller
             'account_number' => ['required', 'string', 'min:5', 'max:40', 'regex:/^[A-Za-z0-9 -]+$/'],
             'qr' => ['nullable', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240', new ValidFarmgateImage],
         ]);
-        if (in_array($data['method_type'], ['BANK_QR', 'PAYMONGO_QR'], true) && ! $request->hasFile('qr')) {
+        if ($data['method_type'] === 'BANK_QR' && ! $request->hasFile('qr')) {
             abort(422, 'A bank receiving QR image is required.');
         }
 
@@ -119,27 +112,21 @@ class CodReceivingMethodController extends Controller
         ], 201);
     }
 
-    public function verify(Request $request, CodReceivingMethod $method, PaymentProviderReadinessService $providers): JsonResponse
+    public function verify(Request $request, CodReceivingMethod $method): JsonResponse
     {
         $this->admin($request);
         $data = $request->validate([
             'reason' => ['required', 'string', 'min:12', 'max:1000'],
             'receiving_only_confirmed' => ['required', 'accepted'],
         ]);
-        if ($method->method_type === 'PAYMONGO_QR') {
-            abort_unless(
-                $providers->paymongo()['qr_receiving_ready'],
-                503,
-                'PayMongo receiving QR is pending until server credentials, webhook signing configuration, and provider verification are complete.',
-            );
-        }
+        abort_unless(in_array($method->method_type, ['BANK_TRANSFER', 'BANK_QR'], true), 409, 'This historical receiving method is unsupported and cannot be reactivated.');
 
         DB::transaction(function () use ($request, $method, $data): void {
             $locked = CodReceivingMethod::query()->lockForUpdate()->findOrFail($method->id);
             abort_unless($locked->status === 'PENDING_VERIFICATION', 409, 'Only a pending receiving method can be verified.');
             abort_unless($locked->configured_by !== $request->user()->id, 409, 'A different administrator must verify the receiving destination.');
             abort_unless(filled($locked->account_number) && filled($locked->account_holder), 409, 'Receiving account details are incomplete.');
-            abort_unless(! in_array($locked->method_type, ['BANK_QR', 'PAYMONGO_QR'], true) || filled($locked->qr_path), 409, 'The receiving QR is missing.');
+            abort_unless($locked->method_type !== 'BANK_QR' || filled($locked->qr_path), 409, 'The receiving QR is missing.');
             $reason = $this->safeReason($locked, $data['reason']);
             $request->merge(['reason' => $reason]);
             $locked->forceFill([
@@ -164,6 +151,7 @@ class CodReceivingMethodController extends Controller
     public function update(Request $request, CodReceivingMethod $method): JsonResponse
     {
         $this->admin($request);
+        abort_unless(in_array($method->method_type, ['BANK_TRANSFER', 'BANK_QR'], true), 409, 'This historical receiving method is unsupported and cannot be changed.');
         $data = $request->validate([
             'label' => ['sometimes', 'required', 'string', 'max:100'],
             'instructions' => ['sometimes', 'required', 'string', 'max:1000'],
@@ -266,6 +254,7 @@ class CodReceivingMethodController extends Controller
     public function enable(Request $request, CodReceivingMethod $method): JsonResponse
     {
         $this->admin($request);
+        abort_unless(in_array($method->method_type, ['BANK_TRANSFER', 'BANK_QR'], true), 409, 'This historical receiving method is unsupported and cannot be reactivated.');
         $data = $request->validate(['reason' => ['required', 'string', 'min:8', 'max:1000']]);
 
         DB::transaction(function () use ($request, $method, $data): void {
@@ -296,15 +285,11 @@ class CodReceivingMethodController extends Controller
         ]);
     }
 
-    public function qr(Request $request, CodReceivingMethod $method, PaymentProviderReadinessService $providers): StreamedResponse
+    public function qr(Request $request, CodReceivingMethod $method): StreamedResponse
     {
         $user = $request->user();
         abort_unless($user && ($user->role === Role::ADMIN || $user->role === Role::RIDER), 403);
-        abort_if(
-            $method->method_type === 'PAYMONGO_QR' && ! $providers->paymongo()['qr_receiving_ready'],
-            404,
-            'PayMongo receiving QR is unavailable until provider configuration is ready.',
-        );
+        abort_unless(in_array($method->method_type, ['BANK_TRANSFER', 'BANK_QR'], true), 404);
         abort_unless($method->status === 'ACTIVE' || $user->role === Role::ADMIN && $method->status === 'PENDING_VERIFICATION', 404);
         abort_unless(filled($method->qr_path), 404, 'Receiving QR is unavailable.');
         $disk = Storage::disk('delivery_proofs');

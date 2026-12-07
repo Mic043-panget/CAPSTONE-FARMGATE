@@ -34,7 +34,7 @@ The application currently computes the seller payout from the order merchandise 
 
 - The rider collection/remittance flow covers standard deliveries assigned to an approved Farmgate rider.
 - COD for self-pickup and seller-delivered orders does not use this rider remittance ledger.
-- PayMongo checkout is not a payout or settlement provider. Online-payment seller payouts and provider settlement reconciliation are not implemented here.
+- Seller QR payments transfer directly to the seller's wallet. Farmgate does not settle those transfers or include them in COD reconciliation.
 - Farmgate does not initiate cash, bank, or GCash transfers and does not automate payout amounts.
 - The reconciliation record captures the administrator's count and explanation; it is not proof of a bank deposit or an independent cash count.
 - A collection amount that differs from its order total is retained as `NEEDS_REVIEW`. There is not yet an admin action to resolve that per-order difference; it must not be treated as paid.
